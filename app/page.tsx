@@ -389,16 +389,13 @@ export default function SeatMitraApp() {
     return `Hello ${name}, your monthly library fee of ₹${fee} for Seat No. ${seatNo} (${shift}) at ${libName} is due. Kindly clear the dues to keep your seat reserved. Thank you!`;
   };
 
-  const sendWhatsApp = (phone: string | null, name: string | null, seatNo: number, shift: string, fee: number) => {
-    if (!phone || !name) return;
+  const getWhatsAppUrl = (phone: string | null, name: string | null, seatNo: number, shift: string, fee: number) => {
+    if (!phone || !name) return "#";
     const cleanPhone = phone.replace(/\D/g, "").slice(-10);
     const msg = getReminderText(name, seatNo, shift, fee);
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
-    const url = isMobile
-      ? `https://wa.me{cleanPhone}?text=${encodeURIComponent(msg)}`
-      : `https://whatsapp.com{cleanPhone}&text=${encodeURIComponent(msg)}`;
-    window.open(url, "_blank");
-  };
+    return `https://wa.me{cleanPhone}?text=${encodeURIComponent(msg)}`;
+};
+
 
   const copyReminder = (name: string | null, seatNo: number, shift: string, fee: number) => {
     if (!name) return;
@@ -821,12 +818,14 @@ export default function SeatMitraApp() {
                   >
                     Copy Text
                   </button>
-                  <button
-                    onClick={() => sendWhatsApp(item.phone, item.name, item.seat.seat_number, item.shift, item.fee)}
+                  <a 
+                    href={getWhatsAppUrl(item.phone, item.name, item.seat.seat_number, item.shift, item.fee)}
+                    target="_blank"
+                    rel="noopener noreferrer"
                     className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-1.5"
                   >
                     <MessageCircle className="w-4 h-4" /> Send WhatsApp
-                  </button>
+                  </a>
                 </div>
               </div>
             ))}
@@ -860,9 +859,7 @@ export default function SeatMitraApp() {
                   <button onClick={() => handleRenew(selectedSeat, "FULL_DAY")} className="bg-emerald-600 text-white text-xs px-3 py-1.5 rounded-lg flex items-center gap-1">
                     <CheckCircle className="w-3.5 h-3.5" /> Renew (+30d)
                   </button>
-                  <button onClick={() => sendWhatsApp(selectedSeat.morning_phone, selectedSeat.morning_student, selectedSeat.seat_number, "Full Day", selectedSeat.morning_fee)} className="bg-blue-600 text-white text-xs px-3 py-1.5 rounded-lg">
-                    WhatsApp
-                  </button>
+                  <a href={getWhatsAppUrl(selectedSeat.morning_phone, selectedSeat.morning_student, selectedSeat.seat_number, "Full Day", selectedSeat.morning_fee)} target="_blank" rel="noopener noreferrer" className="bg-blue-600 text-white text-xs px-3 py-1.5 rounded-lg">WhatsApp</a>
                   <button onClick={() => handleVacate(selectedSeat, "FULL_DAY")} className="bg-rose-600 text-white text-xs px-3 py-1.5 rounded-lg flex items-center gap-1">
                     <Trash2 className="w-3.5 h-3.5" /> Vacate
                   </button>
@@ -877,7 +874,7 @@ export default function SeatMitraApp() {
                     <p className="text-xs text-slate-600">Next Due: {selectedSeat.morning_due} • ₹{selectedSeat.morning_fee}</p>
                     <div className="flex gap-2 mt-2">
                       <button onClick={() => handleRenew(selectedSeat, "MORNING")} className="bg-emerald-600 text-white text-xs px-2.5 py-1 rounded">Renew (+30d)</button>
-                      <button onClick={() => sendWhatsApp(selectedSeat.morning_phone, selectedSeat.morning_student, selectedSeat.seat_number, "Morning 7am-3pm", selectedSeat.morning_fee)} className="bg-blue-600 text-white text-xs px-2.5 py-1 rounded">WhatsApp</button>
+                      <a href={getWhatsAppUrl(selectedSeat.morning_phone, selectedSeat.morning_student, selectedSeat.seat_number, "Morning 7am-3pm", selectedSeat.morning_fee)} target="_blank" rel="noopener noreferrer" className="bg-blue-600 text-white text-xs px-2.5 py-1 rounded">WhatsApp</a>
                       <button onClick={() => handleVacate(selectedSeat, "MORNING")} className="bg-rose-600 text-white text-xs px-2.5 py-1 rounded">Vacate</button>
                     </div>
                   </div>
@@ -890,7 +887,7 @@ export default function SeatMitraApp() {
                     <p className="text-xs text-slate-600">Next Due: {selectedSeat.evening_due} • ₹{selectedSeat.evening_fee}</p>
                     <div className="flex gap-2 mt-2">
                       <button onClick={() => handleRenew(selectedSeat, "EVENING")} className="bg-emerald-600 text-white text-xs px-2.5 py-1 rounded">Renew (+30d)</button>
-                      <button onClick={() => sendWhatsApp(selectedSeat.evening_phone, selectedSeat.evening_student, selectedSeat.seat_number, "Evening 3pm-10pm", selectedSeat.evening_fee)} className="bg-blue-600 text-white text-xs px-2.5 py-1 rounded">WhatsApp</button>
+                      <a href={getWhatsAppUrl(selectedSeat.evening_phone, selectedSeat.evening_student, selectedSeat.seat_number, "Evening 3pm-10pm", selectedSeat.evening_fee)} target="_blank" rel="noopener noreferrer" className="bg-blue-600 text-white text-xs px-2.5 py-1 rounded">WhatsApp</a>
                       <button onClick={() => handleVacate(selectedSeat, "EVENING")} className="bg-rose-600 text-white text-xs px-2.5 py-1 rounded">Vacate</button>
                     </div>
                   </div>
