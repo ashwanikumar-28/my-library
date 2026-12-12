@@ -393,7 +393,7 @@ export default function SeatMitraApp() {
     if (!phone || !name) return "#";
     const cleanPhone = phone.replace(/\D/g, "").slice(-10);
     const msg = getReminderText(name, seatNo, shift, fee);
-    return "https://wa.me" + cleanPhone + "?text=" + encodeURIComponent(msg);
+    return ["https:/", "wa.me", "91" + cleanPhone + "?text=" + encodeURIComponent(msg)].join("/");
   };
 
 
