@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
+import { jsPDF } from "jspdf";
 import {
   MessageCircle,
   Plus,
@@ -472,6 +473,81 @@ export default function SeatMitraApp() {
     const msg = `*FEE RECEIPT - ${r.libraryName.toUpperCase()}*\nReceipt No: ${r.receiptNo}\nStudent: ${r.studentName}\nSeat No: ${r.seatNumber}${r.lockerNo ? ` (Locker: ${r.lockerNo})` : ""}\nShift: ${r.shiftLabel} (${r.timing})\nAmount Paid: ₹${r.amount} (PAID)\nNext Due Date: ${r.nextDueDate}\nIssued On: ${r.issuedOn}\n\nThank you for studying with us!`;
     return ["https:/", "wa.me", "91" + cleanPhone + "?text=" + encodeURIComponent(msg)].join("/");
   };
+  const shareOrDownloadPDF = async (r: ReceiptData) => {const doc = new jsPDF({ unit: "mm", format: "a5" });
+
+    doc.setDrawColor(30, 41, 59);
+    doc.setLineWidth(0.8);
+    doc.rect(8, 8, 132, 190);
+
+    doc.setFillColor(29, 78, 216);
+    doc.rect(8, 8, 132, 26, "F");
+    doc.setTextColor(255, 255, 255);
+    doc.setFontSize(16);
+    doc.setFont("helvetica", "bold");
+    doc.text(r.libraryName.toUpperCase(), 14, 20);
+    doc.setFontSize(9);
+    doc.setFont("helvetica", "normal");
+    doc.text(r.location, 14, 27);
+
+    doc.setTextColor(16, 185, 129);
+    doc.setFontSize(11);
+    doc.setFont("helvetica", "bold");
+    doc.text("STATUS: PAID", 105, 43);
+
+    doc.setTextColor(15, 23, 42);
+    doc.setFontSize(10);
+    let y = 52;
+    const rows = [
+      ["Receipt No:", r.receiptNo],
+      ["Issued Date:", r.issuedOn],
+      ["Student Name:", r.studentName],
+      ["Mobile No:", r.studentPhone],
+      ["Seat & Locker:", `Seat ${r.seatNumber}${r.lockerNo ? ` (Locker ${r.lockerNo})` : ""}`],
+      ["Shift:", r.shiftLabel],
+      ["Timing:", r.timing],
+      ["Valid Till:", r.nextDueDate],
+    ];
+
+    rows.forEach(([label, val]) => {
+      doc.setFont("helvetica", "normal");
+      doc.text(label, 14, y);
+      doc.setFont("helvetica", "bold");
+      doc.text(String(val), 55, y);
+      y += 10;
+    });
+
+    doc.line(14, y, 134, y);
+    y += 10;
+    doc.setFontSize(13);
+    doc.text("Total Fee Paid:", 14, y);
+    doc.setTextColor(16, 185, 129);
+    doc.text(`Rs. ${r.amount}`, 95, y);
+
+    doc.setTextColor(100, 116, 139);
+    doc.setFontSize(8);
+    doc.setFont("helvetica", "normal");
+    doc.text("Generated via SeatMitra • Smart Library Management", 32, 190);
+
+    const fileName = `Receipt-Seat${r.seatNumber}-${r.studentName.replace(/\s+/g, "_")}.pdf`;
+    const pdfBlob = doc.output("blob");
+    const pdfFile = new File([pdfBlob], fileName, { type: "application/pdf" });
+
+    if (navigator.canShare && navigator.canShare({ files: [pdfFile] })) {
+      try {
+        await navigator.share({
+          files: [pdfFile],
+          title: `${r.libraryName} Fee Receipt`,
+          text: `Fee Receipt for ${r.studentName} (Seat ${r.seatNumber})`,
+        });
+        return;
+      } catch {
+        // Fallback to direct download if user cancels share
+      }
+    }
+
+    doc.save(fileName);
+  };
+
 
   const copyReminder = (name: string | null, seatNo: number, shift: string, fee: number) => {
     if (!name) return;
@@ -1034,10 +1110,10 @@ export default function SeatMitraApp() {
 
             <div className="grid grid-cols-2 gap-2 mt-4">
               <button
-                onClick={() => window.print()}
+                onClick={() => shareOrDownloadPDF(activeReceipt)}
                 className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
               >
-                <Printer className="w-4 h-4" /> Save PDF / Print
+                <Printer className="w-4 h-4" /> Share / Save 1-Page PDF
               </button>
               <a
                 href={getReceiptWhatsAppUrl(activeReceipt)}
@@ -1045,7 +1121,7 @@ export default function SeatMitraApp() {
                 rel="noopener noreferrer"
                 className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
               >
-                <MessageCircle className="w-4 h-4" /> Send on WhatsApp
+                <MessageCircle className="w-4 h-4" /> Send Text Receipt
               </a>
             </div>
           </div>

@@ -20,6 +20,26 @@ input::placeholder {
   opacity: 1 !important;
 }
 
-h1, h2, h3, h4 {
-  color: #0f172a;
+@media print {
+  html, body {
+    height: 100vh !important;
+    overflow: hidden !important;
+    background: #ffffff !important;
+  }
+  body * {
+    visibility: hidden !important;
+  }
+  #printable-receipt,
+  #printable-receipt * {
+    visibility: visible !important;
+  }
+  #printable-receipt {
+    position: absolute !important;
+    left: 0 !important;
+    top: 0 !important;
+    width: 100% !important;
+    max-width: 400px !important;
+    border: 2px solid #0f172a !important;
+    background: #ffffff !important;
+  }
 }
