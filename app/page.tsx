@@ -21,6 +21,9 @@ import {
   Printer,
   Crown,
   Clock,
+  UserPlus,
+  LogIn,
+  Sparkles,
 } from "lucide-react";
 
 const supabase = createClient(
@@ -28,10 +31,16 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
+// ADMIN CREDENTIALS (Aap inhe apni marzi se badal sakte hain)
+const ADMIN_LOGIN_ID = "admin";
+const ADMIN_PASSWORD = "seatmitra9999";
+const FOUNDER_UPI_ID = "7880752411@ybl"; // Yahan apni asli UPI ID daal dein
+
 type Library = {
   id: number;
   library_name: string;
   location: string;
+  owner_phone?: string | null;
   login_id: string;
   password: string;
   total_seats: number;
@@ -39,6 +48,9 @@ type Library = {
   locked_device_id: string | null;
   is_active: boolean;
   plan_type: "BASIC" | "PRO";
+  billing_cycle?: string | null;
+  last_payment_ref?: string | null;
+  plan_status?: string | null;
 };
 
 type Seat = {
@@ -76,31 +88,43 @@ type ReceiptData = {
 };
 
 export default function SeatMitraApp() {
-  // Auth & Device Lock states
+  // Role & Auth states
+  const [role, setRole] = useState<"GUEST" | "LIBRARY" | "ADMIN">("GUEST");
+  const [authMode, setAuthMode] = useState<"LOGIN" | "REGISTER">("LOGIN");
   const [currentLibrary, setCurrentLibrary] = useState<Library | null>(null);
-  const [loginId, setLoginId] = useState("");
-  const [password, setPassword] = useState("");
   const [authError, setAuthError] = useState("");
   const [authLoading, setAuthLoading] = useState(true);
 
-  // Super Admin states
-  const [showAdminModal, setShowAdminModal] = useState(false);
-  const [adminPin, setAdminPin] = useState("");
-  const [isAdminUnlocked, setIsAdminUnlocked] = useState(false);
-  const [allLibraries, setAllLibraries] = useState<Library[]>([]);
-  const [newLibName, setNewLibName] = useState("");
-  const [newLibLocation, setNewLibLocation] = useState("Indira Nagar, Lucknow");
-  const [newLibLogin, setNewLibLogin] = useState("");
-  const [newLibPass, setNewLibPass] = useState("");
-  const [newLibSeats, setNewLibSeats] = useState("60");
+  // Login Form states
+  const [loginId, setLoginId] = useState("");
+  const [password, setPassword] = useState("");
 
-  // Dashboard states
+  // Self-Registration Form states
+  const [regLibName, setRegLibName] = useState("");
+  const [regLocation, setRegLocation] = useState("Indira Nagar, Lucknow");
+  const [regPhone, setRegPhone] = useState("");
+  const [regSeats, setRegSeats] = useState("60");
+  const [regLoginId, setRegLoginId] = useState("");
+  const [regPassword, setRegPassword] = useState("");
+  const [regSubmitting, setRegSubmitting] = useState(false);
+
+  // Admin Dashboard states
+  const [allLibraries, setAllLibraries] = useState<Library[]>([]);
+  const [adminSearch, setAdminSearch] = useState("");
+
+  // Library Dashboard states
   const [seats, setSeats] = useState<Seat[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<"ALL" | "MORNING" | "EVENING" | "FULL_DAY">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedSeat, setSelectedSeat] = useState<Seat | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
+
+  // Self-Service Plan Modal states
+  const [showPlanModal, setShowPlanModal] = useState(false);
+  const [chosenPlan, setChosenPlan] = useState<"BASIC" | "PRO">("PRO");
+  const [chosenCycle, setChosenCycle] = useState<"MONTHLY" | "QUARTERLY">("MONTHLY");
+  const [utrNumber, setUtrNumber] = useState("");
 
   // Booking form states
   const [bookingType, setBookingType] = useState<"MORNING" | "EVENING" | "FULL_DAY">("MORNING");
@@ -121,15 +145,21 @@ export default function SeatMitraApp() {
   };
 
   useEffect(() => {
+    const savedRole = localStorage.getItem("seatmitra_role");
     const savedLibId = localStorage.getItem("seatmitra_lib_id");
-    if (savedLibId) {
-      verifySession(Number(savedLibId));
+
+    if (savedRole === "ADMIN") {
+      setRole("ADMIN");
+      fetchAllLibraries();
+      setAuthLoading(false);
+    } else if (savedRole === "LIBRARY" && savedLibId) {
+      verifyLibrarySession(Number(savedLibId));
     } else {
       setAuthLoading(false);
     }
   }, []);
 
-  const verifySession = async (libId: number) => {
+  const verifyLibrarySession = async (libId: number) => {
     const { data, error } = await supabase
       .from("libraries")
       .select("*")
@@ -138,44 +168,61 @@ export default function SeatMitraApp() {
 
     if (!error && data) {
       const myDevId = getDeviceId();
-      if (data.locked_device_id && data.locked_device_id !== myDevId) {
+      const isAdminPreview = localStorage.getItem("seatmitra_admin_preview") === "true";
+      if (!isAdminPreview && data.locked_device_id && data.locked_device_id !== myDevId) {
+        localStorage.removeItem("seatmitra_role");
         localStorage.removeItem("seatmitra_lib_id");
-        setAuthError("This account is locked to another device. Contact SeatMitra Admin.");
+        setAuthError("This account is locked to another device. Contact SeatMitra support.");
       } else {
         setCurrentLibrary({ ...data, plan_type: data.plan_type || "PRO" });
+        setRole("LIBRARY");
         fetchSeats(data.id);
       }
     }
     setAuthLoading(false);
   };
 
-  const handleLogin = async (e: React.FormEvent) => {
+  // UNIFIED LOGIN HANDLER (ADMIN + LIBRARY)
+  const handleUnifiedLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError("");
     setAuthLoading(true);
 
+    const cleanId = loginId.trim();
+    const cleanPass = password.trim();
+
+    // 1. Check if Admin Credentials
+    if (cleanId === ADMIN_LOGIN_ID && cleanPass === ADMIN_PASSWORD) {
+      localStorage.setItem("seatmitra_role", "ADMIN");
+      setRole("ADMIN");
+      await fetchAllLibraries();
+      setAuthLoading(false);
+      return;
+    }
+
+    // 2. Otherwise check Library Credentials
     const { data, error } = await supabase
       .from("libraries")
       .select("*")
-      .eq("login_id", loginId.trim())
-      .eq("password", password.trim())
+      .eq("login_id", cleanId)
+      .eq("password", cleanPass)
       .single();
 
     if (error || !data) {
-      setAuthError("Invalid Login ID or Password.");
+      setAuthError("Invalid Login ID or Password. New library? Switch to Register tab.");
       setAuthLoading(false);
       return;
     }
 
     if (!data.is_active) {
-      setAuthError("Your library subscription is paused. Please contact SeatMitra support.");
+      setAuthError("Your account is paused. Contact SeatMitra support (+91 7880752411).");
       setAuthLoading(false);
       return;
     }
 
     const myDevId = getDeviceId();
     if (data.locked_device_id && data.locked_device_id !== myDevId) {
-      setAuthError("Access Denied: Account is already locked to another registered device.");
+      setAuthError("Access Denied: Account is locked to another registered device.");
       setAuthLoading(false);
       return;
     }
@@ -186,16 +233,72 @@ export default function SeatMitraApp() {
     }
 
     const normalizedLib = { ...data, plan_type: data.plan_type || "PRO" };
+    localStorage.setItem("seatmitra_role", "LIBRARY");
     localStorage.setItem("seatmitra_lib_id", String(data.id));
     setCurrentLibrary(normalizedLib);
+    setRole("LIBRARY");
     fetchSeats(data.id);
     setAuthLoading(false);
   };
 
+  // SELF-REGISTRATION HANDLER FOR NEW LIBRARIES
+  const handleSelfRegister = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError("");
+    setRegSubmitting(true);
+
+    const seatCount = Math.min(Math.max(Number(regSeats) || 60, 10), 300);
+    const trialEnd = new Date();
+    trialEnd.setDate(trialEnd.getDate() + 30);
+    const myDevId = getDeviceId();
+
+    const { data: libData, error } = await supabase
+      .from("libraries")
+      .insert({
+        library_name: regLibName.trim(),
+        location: regLocation.trim(),
+        owner_phone: regPhone.trim(),
+        login_id: regLoginId.trim(),
+        password: regPassword.trim(),
+        total_seats: seatCount,
+        trial_end_date: trialEnd.toISOString().split("T")[0],
+        locked_device_id: myDevId,
+        plan_type: "PRO",
+        plan_status: "TRIAL",
+      })
+      .select()
+      .single();
+
+    if (error || !libData) {
+      setAuthError("Login ID already taken or invalid details. Try a different Login ID.");
+      setRegSubmitting(false);
+      return;
+    }
+
+    // Generate seats automatically
+    const seatRows = Array.from({ length: seatCount }, (_, i) => ({
+      library_id: libData.id,
+      seat_number: i + 1,
+    }));
+    await supabase.from("seats").insert(seatRows);
+
+    localStorage.setItem("seatmitra_role", "LIBRARY");
+    localStorage.setItem("seatmitra_lib_id", String(libData.id));
+    setCurrentLibrary({ ...libData, plan_type: "PRO" });
+    setRole("LIBRARY");
+    fetchSeats(libData.id);
+    setRegSubmitting(false);
+  };
+
   const handleLogout = () => {
+    localStorage.removeItem("seatmitra_role");
     localStorage.removeItem("seatmitra_lib_id");
+    localStorage.removeItem("seatmitra_admin_preview");
     setCurrentLibrary(null);
     setSeats([]);
+    setRole("GUEST");
+    setLoginId("");
+    setPassword("");
   };
 
   const fetchSeats = async (libId: number) => {
@@ -209,54 +312,51 @@ export default function SeatMitraApp() {
     setLoading(false);
   };
 
-  // Admin functions
-  const fetchAllLibraries = async () => {
-    const { data } = await supabase.from("libraries").select("*").order("id", { ascending: true });
-    if (data) setAllLibraries(data.map((d) => ({ ...d, plan_type: d.plan_type || "PRO" })));
-  };
-
-  const handleCreateLibrary = async (e: React.FormEvent) => {
+  // SELF-SERVICE PLAN ACTIVATION BY LIBRARY OWNER
+  const handleSelfActivatePlan = async (e: React.FormEvent) => {
     e.preventDefault();
-    const seatCount = Number(newLibSeats) || 60;
-    const trialEnd = new Date();
-    trialEnd.setDate(trialEnd.getDate() + 30);
+    if (!currentLibrary) return;
 
-    const { data: libData, error } = await supabase
+    const daysToAdd = chosenCycle === "QUARTERLY" ? 90 : 30;
+    const baseDate =
+      new Date(currentLibrary.trial_end_date) > new Date()
+        ? new Date(currentLibrary.trial_end_date)
+        : new Date();
+    baseDate.setDate(baseDate.getDate() + daysToAdd);
+    const newExpiry = baseDate.toISOString().split("T")[0];
+
+    const { data, error } = await supabase
       .from("libraries")
-      .insert({
-        library_name: newLibName,
-        location: newLibLocation,
-        login_id: newLibLogin.trim(),
-        password: newLibPass.trim(),
-        total_seats: seatCount,
-        trial_end_date: trialEnd.toISOString().split("T")[0],
-        plan_type: "PRO",
+      .update({
+        plan_type: chosenPlan,
+        billing_cycle: chosenCycle,
+        last_payment_ref: utrNumber.trim(),
+        plan_status: "PAID_ACTIVE",
+        trial_end_date: newExpiry,
+        is_active: true,
       })
+      .eq("id", currentLibrary.id)
       .select()
       .single();
 
-    if (error || !libData) {
-      alert("Error creating library: " + (error?.message || "Duplicate Login ID"));
-      return;
+    if (!error && data) {
+      setCurrentLibrary({ ...data, plan_type: data.plan_type || "PRO" });
+      setShowPlanModal(false);
+      setUtrNumber("");
+      alert(`Congratulations! SeatMitra ${chosenPlan} (${chosenCycle}) is now active till ${newExpiry}.`);
     }
+  };
 
-    const seatRows = Array.from({ length: seatCount }, (_, i) => ({
-      library_id: libData.id,
-      seat_number: i + 1,
-    }));
-    await supabase.from("seats").insert(seatRows);
-
-    setNewLibName("");
-    setNewLibLogin("");
-    setNewLibPass("");
-    fetchAllLibraries();
-    alert(`Library "${libData.library_name}" created with ${seatCount} seats (30-Day PRO Trial)!`);
+  // ADMIN FUNCTIONS
+  const fetchAllLibraries = async () => {
+    const { data } = await supabase.from("libraries").select("*").order("id", { ascending: false });
+    if (data) setAllLibraries(data.map((d) => ({ ...d, plan_type: d.plan_type || "PRO" })));
   };
 
   const resetDeviceLock = async (libId: number) => {
     await supabase.from("libraries").update({ locked_device_id: null }).eq("id", libId);
     fetchAllLibraries();
-    alert("Device lock cleared! Owner can now login on a new device.");
+    alert("Device lock cleared!");
   };
 
   const extendTrial = async (lib: Library) => {
@@ -275,16 +375,19 @@ export default function SeatMitraApp() {
     fetchAllLibraries();
   };
 
+  const toggleActiveStatus = async (lib: Library) => {
+    await supabase.from("libraries").update({ is_active: !lib.is_active }).eq("id", lib.id);
+    fetchAllLibraries();
+  };
+
   const deleteLibrary = async (lib: Library) => {
-    const confirmDelete = window.confirm(
-      `Are you sure you want to permanently delete "${lib.library_name}" and all its seats?`
-    );
-    if (!confirmDelete) return;
+    const ok = window.confirm(`Permanently delete "${lib.library_name}" and all its seats?`);
+    if (!ok) return;
     await supabase.from("libraries").delete().eq("id", lib.id);
     fetchAllLibraries();
   };
 
-  // Helper calculations
+  // HELPER FUNCTIONS
   const getDaysDiff = (dateStr: string | null) => {
     if (!dateStr) return null;
     const today = new Date();
@@ -424,9 +527,9 @@ export default function SeatMitraApp() {
 
   const openDigitalReceipt = (seat: Seat, shift: "MORNING" | "EVENING" | "FULL_DAY") => {
     if (!currentLibrary) return;
-    const isPro = currentLibrary.plan_type === "PRO";
-    if (!isPro) {
-      alert("Digital Fee Receipt is a PRO feature. Contact SeatMitra Admin to upgrade your plan!");
+    if (currentLibrary.plan_type !== "PRO") {
+      setSelectedSeat(null);
+      setShowPlanModal(true);
       return;
     }
 
@@ -456,24 +559,8 @@ export default function SeatMitraApp() {
     setActiveReceipt(rData);
   };
 
-  const getReminderText = (name: string | null, seatNo: number, shift: string, fee: number) => {
-    const libName = currentLibrary?.library_name || "Our Library";
-    return `Hello ${name}, your monthly library fee of ₹${fee} for Seat No. ${seatNo} (${shift}) at ${libName} is due. Kindly clear the dues to keep your seat reserved. Thank you!`;
-  };
-
-  const getWhatsAppUrl = (phone: string | null, name: string | null, seatNo: number, shift: string, fee: number) => {
-    if (!phone || !name) return "#";
-    const cleanPhone = phone.replace(/\D/g, "").slice(-10);
-    const msg = getReminderText(name, seatNo, shift, fee);
-    return ["https:/", "wa.me", "91" + cleanPhone + "?text=" + encodeURIComponent(msg)].join("/");
-  };
-
-  const getReceiptWhatsAppUrl = (r: ReceiptData) => {
-    const cleanPhone = r.studentPhone.replace(/\D/g, "").slice(-10);
-    const msg = `*FEE RECEIPT - ${r.libraryName.toUpperCase()}*\nReceipt No: ${r.receiptNo}\nStudent: ${r.studentName}\nSeat No: ${r.seatNumber}${r.lockerNo ? ` (Locker: ${r.lockerNo})` : ""}\nShift: ${r.shiftLabel} (${r.timing})\nAmount Paid: ₹${r.amount} (PAID)\nNext Due Date: ${r.nextDueDate}\nIssued On: ${r.issuedOn}\n\nThank you for studying with us!`;
-    return ["https:/", "wa.me", "91" + cleanPhone + "?text=" + encodeURIComponent(msg)].join("/");
-  };
-  const shareOrDownloadPDF = async (r: ReceiptData) => {const doc = new jsPDF({ unit: "mm", format: "a5" });
+  const shareOrDownloadPDF = async (r: ReceiptData) => {
+    const doc = new jsPDF({ unit: "mm", format: "a5" });
 
     doc.setDrawColor(30, 41, 59);
     doc.setLineWidth(0.8);
@@ -541,13 +628,30 @@ export default function SeatMitraApp() {
         });
         return;
       } catch {
-        // Fallback to direct download if user cancels share
+        // Fallback to download
       }
     }
 
     doc.save(fileName);
   };
 
+  const getReminderText = (name: string | null, seatNo: number, shift: string, fee: number) => {
+    const libName = currentLibrary?.library_name || "Our Library";
+    return `Hello ${name}, your monthly library fee of ₹${fee} for Seat No. ${seatNo} (${shift}) at ${libName} is due. Kindly clear the dues to keep your seat reserved. Thank you!`;
+  };
+
+  const getWhatsAppUrl = (phone: string | null, name: string | null, seatNo: number, shift: string, fee: number) => {
+    if (!phone || !name) return "#";
+    const cleanPhone = phone.replace(/\D/g, "").slice(-10);
+    const msg = getReminderText(name, seatNo, shift, fee);
+    return ["https:/", "wa.me", "91" + cleanPhone + "?text=" + encodeURIComponent(msg)].join("/");
+  };
+
+  const getReceiptWhatsAppUrl = (r: ReceiptData) => {
+    const cleanPhone = r.studentPhone.replace(/\D/g, "").slice(-10);
+    const msg = `*FEE RECEIPT - ${r.libraryName.toUpperCase()}*\nReceipt No: ${r.receiptNo}\nStudent: ${r.studentName}\nSeat No: ${r.seatNumber}${r.lockerNo ? ` (Locker: ${r.lockerNo})` : ""}\nShift: ${r.shiftLabel} (${r.timing})\nAmount Paid: ₹${r.amount} (PAID)\nNext Due Date: ${r.nextDueDate}\nIssued On: ${r.issuedOn}\n\nThank you for studying with us!`;
+    return ["https:/", "wa.me", "91" + cleanPhone + "?text=" + encodeURIComponent(msg)].join("/");
+  };
 
   const copyReminder = (name: string | null, seatNo: number, shift: string, fee: number) => {
     if (!name) return;
@@ -555,18 +659,23 @@ export default function SeatMitraApp() {
     alert("Reminder text copied!");
   };
 
-  // 1. LOADING SCREEN
+  // =========================================================================
+  // VIEW 1: LOADING
+  // =========================================================================
   if (authLoading) {
     return <div className="min-h-screen flex items-center justify-center text-slate-600 font-medium">Loading SeatMitra...</div>;
   }
 
-  // 2. LOGIN & SUPER ADMIN SCREEN
-  if (!currentLibrary) {
+  // =========================================================================
+  // VIEW 2: UNIFIED LOGIN & SELF-REGISTRATION SCREEN
+  // =========================================================================
+  if (role === "GUEST") {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-slate-100 text-slate-900">
         <div className="bg-white p-6 md:p-8 rounded-2xl shadow-lg max-w-md w-full border border-slate-200">
-          <div className="flex flex-col items-center text-center mb-6">
-            <div className="bg-blue-50 p-3 rounded-2xl mb-3">
+          {/* Logo & Title */}
+          <div className="flex flex-col items-center text-center mb-5">
+            <div className="bg-blue-50 p-3 rounded-2xl mb-2.5">
               <svg viewBox="0 0 512 512" className="w-12 h-12">
                 <rect width="512" height="512" rx="112" fill="#1d4ed8" />
                 <path d="M128 168c0-18 14-32 32-32h76c12 0 20 8 20 20v168c0-12-8-20-20-20h-76c-18 0-32-14-32-32V168z" fill="#ffffff" />
@@ -576,7 +685,35 @@ export default function SeatMitraApp() {
               </svg>
             </div>
             <h1 className="text-2xl font-extrabold text-slate-900">SeatMitra</h1>
-            <p className="text-xs text-slate-600 mt-1">Smart Self-Study Library Management System</p>
+            <p className="text-xs text-slate-600 mt-0.5">Smart Self-Study Library Management</p>
+          </div>
+
+          {/* Login vs Register Switch Tabs */}
+          <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-5">
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode("LOGIN");
+                setAuthError("");
+              }}
+              className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                authMode === "LOGIN" ? "bg-white text-blue-700 shadow-sm" : "text-slate-600"
+              }`}
+            >
+              <LogIn className="w-3.5 h-3.5" /> Login
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode("REGISTER");
+                setAuthError("");
+              }}
+              className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+                authMode === "REGISTER" ? "bg-white text-blue-700 shadow-sm" : "text-slate-600"
+              }`}
+            >
+              <UserPlus className="w-3.5 h-3.5" /> Register Library
+            </button>
           </div>
 
           {authError && (
@@ -586,169 +723,263 @@ export default function SeatMitraApp() {
             </div>
           )}
 
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Library Login ID</label>
-              <input
-                type="text"
-                required
-                placeholder="Enter your Login ID"
-                value={loginId}
-                onChange={(e) => setLoginId(e.target.value)}
-                className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-bold text-slate-700 mb-1">Password</label>
-              <input
-                type="password"
-                required
-                placeholder="Enter password"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
-              />
-            </div>
-            <button
-              type="submit"
-              className="w-full bg-blue-700 hover:bg-blue-800 text-white font-semibold py-2.5 rounded-xl text-sm shadow-sm"
-            >
-              Login to Library Dashboard
-            </button>
-          </form>
-
-          <div className="mt-6 pt-4 border-t border-slate-200 flex justify-between items-center text-xs text-slate-500">
-            <span>Single-Device Protected</span>
-            <button
-              onClick={() => {
-                setShowAdminModal(true);
-                setIsAdminUnlocked(false);
-                setAdminPin("");
-              }}
-              className="text-slate-700 hover:text-blue-700 font-semibold underline"
-            >
-              Founder Admin
-            </button>
-          </div>
-        </div>
-
-        {/* Super Admin Modal */}
-        {showAdminModal && (
-          <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
-            <div className="bg-white text-slate-900 rounded-2xl max-w-lg w-full p-5 shadow-xl max-h-[90vh] overflow-y-auto">
-              <div className="flex justify-between items-center border-b border-slate-200 pb-3 mb-4">
-                <h3 className="text-lg font-bold text-slate-900 flex items-center gap-1.5">
-                  <ShieldCheck className="w-5 h-5 text-blue-700" /> SeatMitra Founder Panel
-                </h3>
-                <button onClick={() => setShowAdminModal(false)} className="text-slate-700"><X className="w-5 h-5" /></button>
+          {authMode === "LOGIN" ? (
+            <form onSubmit={handleUnifiedLogin} className="space-y-4">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Login ID</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="Enter Library or Admin ID"
+                  value={loginId}
+                  onChange={(e) => setLoginId(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Password</label>
+                <input
+                  type="password"
+                  required
+                  placeholder="Enter your password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
+                />
+              </div>
+              <button
+                type="submit"
+                className="w-full bg-blue-700 hover:bg-blue-800 text-white font-semibold py-2.5 rounded-xl text-sm shadow-sm"
+              >
+                Sign In
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSelfRegister} className="space-y-3">
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] p-2.5 rounded-xl font-medium text-center">
+                Start with a <b>30-Day FREE PRO Trial</b> • Instant Setup
               </div>
 
-              {!isAdminUnlocked ? (
-                <div className="space-y-3">
-                  <p className="text-xs text-slate-700">Enter Founder Master PIN to manage client libraries:</p>
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Library Name</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Shiksha Central Library"
+                  value={regLibName}
+                  onChange={(e) => setRegLibName(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Owner WhatsApp</label>
                   <input
-                    type="password"
-                    placeholder="Enter Master PIN"
-                    value={adminPin}
-                    onChange={(e) => setAdminPin(e.target.value)}
-                    className="w-full border border-slate-300 rounded-lg p-2.5 text-sm text-slate-900 bg-white"
+                    type="tel"
+                    required
+                    placeholder="10-digit mobile"
+                    value={regPhone}
+                    onChange={(e) => setRegPhone(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
                   />
-                  <button
-                    onClick={() => {
-                      if (adminPin === "AJ@2220") {
-                        setIsAdminUnlocked(true);
-                        fetchAllLibraries();
-                      } else {
-                        alert("Wrong PIN");
-                      }
-                    }}
-                    className="w-full bg-slate-800 text-white py-2.5 rounded-lg text-sm font-semibold"
-                  >
-                    Unlock Admin Panel
-                  </button>
                 </div>
-              ) : (
-                <div className="space-y-5">
-                  <form onSubmit={handleCreateLibrary} className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-2.5">
-                    <p className="text-xs font-bold text-slate-800 uppercase">+ Onboard New Client Library (30-Day PRO Trial)</p>
-                    <input type="text" required placeholder="Library Name (e.g. Shiksha Library)" value={newLibName} onChange={(e) => setNewLibName(e.target.value)} className="w-full border border-slate-300 rounded p-2 text-xs text-slate-900 bg-white" />
-                    <input type="text" required placeholder="Area / City" value={newLibLocation} onChange={(e) => setNewLibLocation(e.target.value)} className="w-full border border-slate-300 rounded p-2 text-xs text-slate-900 bg-white" />
-                    <div className="grid grid-cols-3 gap-2">
-                      <input type="text" required placeholder="Login ID" value={newLibLogin} onChange={(e) => setNewLibLogin(e.target.value)} className="border border-slate-300 rounded p-2 text-xs text-slate-900 bg-white" />
-                      <input type="text" required placeholder="Password" value={newLibPass} onChange={(e) => setNewLibPass(e.target.value)} className="border border-slate-300 rounded p-2 text-xs text-slate-900 bg-white" />
-                      <input type="number" required placeholder="Seats" value={newLibSeats} onChange={(e) => setNewLibSeats(e.target.value)} className="border border-slate-300 rounded p-2 text-xs text-slate-900 bg-white" />
-                    </div>
-                    <button type="submit" className="w-full bg-blue-700 text-white py-2 rounded-lg text-xs font-semibold">
-                      Create Account & Generate Seats
-                    </button>
-                  </form>
-
-                  <div className="space-y-2">
-                    <p className="text-xs font-bold text-slate-800 uppercase">Active Client Libraries</p>
-                    {allLibraries.map((lib) => (
-                      <div key={lib.id} className="border border-slate-200 rounded-xl p-3 text-xs flex flex-col gap-2 bg-white">
-                        <div className="flex justify-between items-start">
-                          <div>
-                            <p className="font-bold text-sm text-slate-900">
-                              {lib.library_name} ({lib.total_seats} Seats)
-                            </p>
-                            <p className="text-slate-600">ID: <b>{lib.login_id}</b> | Pass: <b>{lib.password}</b></p>
-                            <p className="text-slate-600">Trial Ends: <b>{lib.trial_end_date}</b> | Device: {lib.locked_device_id ? "Locked" : "Open"}</p>
-                          </div>
-                          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${lib.plan_type === "PRO" ? "bg-blue-100 text-blue-800" : "bg-slate-200 text-slate-800"}`}>
-                            {lib.plan_type} PLAN
-                          </span>
-                        </div>
-                        <div className="flex flex-wrap gap-1.5">
-                          <button onClick={() => togglePlan(lib)} className="bg-blue-100 text-blue-800 px-2.5 py-1 rounded font-semibold flex items-center gap-1">
-                            <Crown className="w-3 h-3" /> Switch to {lib.plan_type === "PRO" ? "BASIC" : "PRO"}
-                          </button>
-                          <button onClick={() => resetDeviceLock(lib.id)} className="bg-amber-100 text-amber-800 px-2.5 py-1 rounded font-semibold flex items-center gap-1">
-                            <KeyRound className="w-3 h-3" /> Reset Lock
-                          </button>
-                          <button onClick={() => extendTrial(lib)} className="bg-emerald-100 text-emerald-800 px-2.5 py-1 rounded font-semibold flex items-center gap-1">
-                            <RefreshCw className="w-3 h-3" /> +30d Trial
-                          </button>
-                          <button onClick={() => deleteLibrary(lib)} className="bg-rose-100 text-rose-700 px-2.5 py-1 rounded font-semibold flex items-center gap-1">
-                            <Trash2 className="w-3 h-3" /> Delete
-                          </button>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Total Seats</label>
+                  <input
+                    type="number"
+                    required
+                    min="10"
+                    max="300"
+                    value={regSeats}
+                    onChange={(e) => setRegSeats(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                  />
                 </div>
-              )}
-            </div>
-          </div>
-        )}
-      </div>
-    );
-  }
+              </div>
 
-  // 3. TRIAL EXPIRED LOCK SCREEN
-  const trialDaysLeft = getDaysDiff(currentLibrary.trial_end_date) ?? 0;
-  if (trialDaysLeft < 0) {
-    return (
-      <div className="min-h-screen flex items-center justify-center p-4 bg-slate-100 text-slate-900">
-        <div className="bg-white p-6 rounded-2xl shadow-lg max-w-md w-full text-center border border-rose-200">
-          <Lock className="w-12 h-12 text-rose-600 mx-auto mb-3" />
-          <h2 className="text-xl font-bold text-slate-900">30-Day Free Trial Expired</h2>
-          <p className="text-sm text-slate-600 mt-2">
-            Your free trial for <b>{currentLibrary.library_name}</b> ended on {currentLibrary.trial_end_date}. All your student records are safely stored.
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Area / City</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Munshi Pulia, Indira Nagar"
+                  value={regLocation}
+                  onChange={(e) => setRegLocation(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Create Login ID</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. shiksha01"
+                    value={regLoginId}
+                    onChange={(e) => setRegLoginId(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Create Password</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Min 4 chars"
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={regSubmitting}
+                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-xl text-sm shadow-sm mt-1"
+              >
+                {regSubmitting ? "Creating Your Library..." : "Register & Start 30-Day Free Trial"}
+              </button>
+            </form>
+          )}
+
+          <p className="text-center text-[11px] text-slate-400 mt-5 pt-3 border-t border-slate-100">
+            Single-Device Protected • SeatMitra SaaS
           </p>
-          <div className="bg-blue-50 p-3 rounded-xl mt-4 text-xs text-blue-900">
-            Choose <b>BASIC (₹599/mo)</b> or <b>PRO (₹999/mo)</b> with the SeatMitra team to unlock access immediately.
-          </div>
-          <button onClick={handleLogout} className="mt-5 text-xs text-slate-600 underline font-medium">
-            Logout
-          </button>
         </div>
       </div>
     );
   }
 
-  // 4. MAIN LIBRARY DASHBOARD
+  // =========================================================================
+  // VIEW 3: FULL-SCREEN FOUNDER ADMIN DASHBOARD (WHEN ADMIN LOGS IN)
+  // =========================================================================
+  if (role === "ADMIN") {
+    const filteredLibs = allLibraries.filter(
+      (l) =>
+        l.library_name.toLowerCase().includes(adminSearch.toLowerCase()) ||
+        l.login_id.toLowerCase().includes(adminSearch.toLowerCase()) ||
+        l.location.toLowerCase().includes(adminSearch.toLowerCase())
+    );
+
+    const paidCount = allLibraries.filter((l) => l.plan_status === "PAID_ACTIVE").length;
+    const trialCount = allLibraries.filter((l) => l.plan_status !== "PAID_ACTIVE").length;
+
+    return (
+      <div className="max-w-6xl mx-auto p-4 pb-20 text-slate-900">
+        <header className="bg-slate-900 text-white p-4 rounded-2xl shadow-md mb-6 flex flex-wrap justify-between items-center gap-3">
+          <div className="flex items-center gap-3">
+            <div className="bg-blue-600 p-2 rounded-xl">
+              <ShieldCheck className="w-7 h-7 text-white" />
+            </div>
+            <div>
+              <h1 className="text-xl font-extrabold text-white">SeatMitra Founder Control</h1>
+              <p className="text-slate-300 text-xs">Master SaaS Admin • All Registered Libraries</p>
+            </div>
+          </div>
+          <button
+            onClick={handleLogout}
+            className="bg-slate-800 hover:bg-slate-700 border border-slate-600 px-3.5 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 text-white"
+          >
+            <LogOut className="w-3.5 h-3.5" /> Logout Admin
+          </button>
+        </header>
+
+        {/* Admin Stats */}
+        <div className="grid grid-cols-3 gap-3 mb-6">
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+            <p className="text-xs text-slate-500 font-medium">Total Libraries</p>
+            <p className="text-2xl font-bold text-slate-900">{allLibraries.length}</p>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+            <p className="text-xs text-slate-500 font-medium">Paid Active Plans</p>
+            <p className="text-2xl font-bold text-emerald-600">{paidCount}</p>
+          </div>
+          <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+            <p className="text-xs text-slate-500 font-medium">On 30-Day Trial</p>
+            <p className="text-2xl font-bold text-blue-600">{trialCount}</p>
+          </div>
+        </div>
+
+        {/* Search Libraries */}
+        <div className="relative mb-4">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+          <input
+            type="text"
+            placeholder="Search library name, area, or login ID..."
+            value={adminSearch}
+            onChange={(e) => setAdminSearch(e.target.value)}
+            className="w-full pl-9 pr-3 py-2.5 bg-white border border-slate-300 rounded-xl text-sm text-slate-900"
+          />
+        </div>
+
+        {/* Client Libraries List */}
+        <div className="space-y-3">
+          {filteredLibs.map((lib) => (
+            <div key={lib.id} className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col gap-3">
+              <div className="flex flex-wrap justify-between items-start gap-2">
+                <div>
+                  <div className="flex items-center gap-2">
+                    <h3 className="font-bold text-base text-slate-900">{lib.library_name}</h3>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${lib.plan_type === "PRO" ? "bg-blue-100 text-blue-800" : "bg-slate-200 text-slate-800"}`}>
+                      {lib.plan_type}
+                    </span>
+                    <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${lib.plan_status === "PAID_ACTIVE" ? "bg-emerald-100 text-emerald-800" : "bg-amber-100 text-amber-800"}`}>
+                      {lib.plan_status || "TRIAL"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    {lib.location} • <b>{lib.total_seats} Seats</b> {lib.owner_phone ? `• 📱 ${lib.owner_phone}` : ""}
+                  </p>
+                  <p className="text-xs text-slate-600 mt-0.5">
+                    Login ID: <b>{lib.login_id}</b> | Pass: <b>{lib.password}</b> | Valid Till: <b>{lib.trial_end_date}</b>
+                  </p>
+                  {lib.last_payment_ref && (
+                    <p className="text-xs text-emerald-700 font-semibold mt-1">
+                      Last Self-Activation UTR: {lib.last_payment_ref} ({lib.billing_cycle})
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+                <button onClick={() => {localStorage.setItem("seatmitra_admin_preview", "true");setCurrentLibrary({ ...lib, plan_type: lib.plan_type || "PRO" });setRole("LIBRARY");fetchSeats(lib.id);}} className="bg-slate-900 text-white text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
+                  View Live Dashboard
+                </button>
+                <button onClick={() => togglePlan(lib)} className="bg-blue-100 text-blue-800 text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
+                  <Crown className="w-3.5 h-3.5" /> Switch to {lib.plan_type === "PRO" ? "BASIC" : "PRO"}
+                </button>
+                <button onClick={() => resetDeviceLock(lib.id)} className="bg-amber-100 text-amber-800 text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
+                  <KeyRound className="w-3.5 h-3.5" /> Reset Device Lock
+                </button>
+                <button onClick={() => extendTrial(lib)} className="bg-emerald-100 text-emerald-800 text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
+                  <RefreshCw className="w-3.5 h-3.5" /> +30 Days Validity
+                </button>
+                <button onClick={() => toggleActiveStatus(lib)} className="bg-slate-200 text-slate-800 text-xs px-3 py-1.5 rounded-lg font-semibold">
+                  {lib.is_active ? "Pause Account" : "Unpause"}
+                </button>
+                <button onClick={() => deleteLibrary(lib)} className="bg-rose-100 text-rose-700 text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
+                  <Trash2 className="w-3.5 h-3.5" /> Delete
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // VIEW 4: LIBRARY DASHBOARD (WITH SELF-SERVICE PLAN UPGRADE)
+  // =========================================================================
+  if (!currentLibrary) return null;
+
+  const trialDaysLeft = getDaysDiff(currentLibrary.trial_end_date) ?? 0;
+  const isExpired = trialDaysLeft < 0;
   const isProPlan = currentLibrary.plan_type === "PRO";
+
   const morningFree = seats.filter((s) => !s.morning_student).length;
   const eveningFree = seats.filter((s) => !s.evening_student).length;
 
@@ -840,208 +1071,371 @@ export default function SeatMitraApp() {
             <div className="flex items-center gap-2">
               <h1 className="text-xl md:text-2xl font-extrabold tracking-tight text-white">{currentLibrary.library_name}</h1>
               <span className={`text-[10px] uppercase tracking-wider px-2 py-0.5 rounded-full font-bold ${isProPlan ? "bg-emerald-500 text-white" : "bg-amber-300 text-slate-900"}`}>
-                SeatMitra {currentLibrary.plan_type}
+                {currentLibrary.plan_type}
               </span>
             </div>
-            <p className="text-blue-100 text-xs">{currentLibrary.location} • Plan valid: {trialDaysLeft} days left</p>
+            <p className="text-blue-100 text-xs">
+              {currentLibrary.location} • {isExpired ? "Plan Expired" : `${trialDaysLeft} days left`}
+            </p>
           </div>
         </div>
-        <button
-          onClick={handleLogout}
-          className="bg-blue-800/80 hover:bg-blue-900 border border-blue-400/30 px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1.5 text-white"
-        >
-          <LogOut className="w-3.5 h-3.5" /> Logout
-        </button>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => {
+              setChosenPlan(currentLibrary.plan_type);
+              setShowPlanModal(true);
+            }}
+            className="bg-amber-400 hover:bg-amber-300 text-slate-900 px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow-sm"
+          >
+            <Sparkles className="w-3.5 h-3.5" /> Plans & Activate
+          </button>
+          {typeof window !== "undefined" && localStorage.getItem("seatmitra_admin_preview") === "true" && (
+            <button
+              onClick={() => {
+                localStorage.removeItem("seatmitra_admin_preview");
+                setCurrentLibrary(null);
+                setRole("ADMIN");
+                fetchAllLibraries();
+              }}
+              className="bg-slate-900 hover:bg-slate-800 text-white px-3 py-1.5 rounded-xl text-xs font-semibold"
+            >
+              ← Back to Admin
+            </button>
+          )}
+          <button
+            onClick={handleLogout}
+            className="bg-blue-800/80 hover:bg-blue-900 border border-blue-400/30 px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 text-white"
+          >
+            <LogOut className="w-3.5 h-3.5" /> Logout
+          </button>
+        </div>
       </header>
 
-      {/* Summary Cards */}
-      <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">
-        <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
-          <p className="text-[11px] text-slate-500 font-medium">Total Capacity</p>
-          <p className="text-xl font-bold text-slate-900">{seats.length}</p>
+      {/* Expiry Banner if Trial/Plan Ended */}
+      {isExpired ? (
+        <div className="bg-white p-6 rounded-2xl shadow-lg max-w-md mx-auto text-center border border-rose-200 my-10">
+          <Lock className="w-12 h-12 text-rose-600 mx-auto mb-3" />
+          <h2 className="text-xl font-bold text-slate-900">Your SeatMitra Plan Has Expired</h2>
+          <p className="text-sm text-slate-600 mt-2">
+            All student records for <b>{currentLibrary.library_name}</b> are safely stored. Choose a plan below to reactivate immediately.
+          </p>
+          <button
+            onClick={() => setShowPlanModal(true)}
+            className="mt-4 w-full bg-blue-700 hover:bg-blue-800 text-white font-bold py-2.5 rounded-xl text-sm"
+          >
+            Choose & Activate Plan Now
+          </button>
         </div>
-        <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
-          <p className="text-[11px] text-slate-500 font-medium">Morning Available</p>
-          <p className="text-xl font-bold text-emerald-600">{morningFree}</p>
-        </div>
-        <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
-          <p className="text-[11px] text-slate-500 font-medium">Evening Available</p>
-          <p className="text-xl font-bold text-emerald-600">{eveningFree}</p>
-        </div>
-        <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
-          <p className="text-[11px] text-slate-500 font-medium">Fees Due / Expiring</p>
-          <p className="text-xl font-bold text-rose-600">{urgentList.length}</p>
-        </div>
-        <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200 col-span-2 md:col-span-1">
-          <p className="text-[11px] text-slate-500 font-medium">Monthly Revenue</p>
-          {isProPlan ? (
-            <p className="text-xl font-bold text-blue-700 flex items-center">
-              <IndianRupee className="w-4 h-4" />{monthlyExpectedCollection.toLocaleString("en-IN")}
-            </p>
-          ) : (
-            <p className="text-xs font-bold text-amber-700 mt-1 flex items-center gap-1">
-              <Lock className="w-3.5 h-3.5" /> PRO Feature
-            </p>
-          )}
-        </div>
-      </div>
-
-      {/* Search & Filter Row */}
-      <div className="flex flex-col md:flex-row justify-between gap-3 mb-4">
-        <div className="flex flex-wrap gap-2">
-          {[
-            { id: "ALL", label: "All Seats" },
-            { id: "MORNING", label: "Morning Available" },
-            { id: "EVENING", label: "Evening Available" },
-            { id: "FULL_DAY", label: "Full Day Occupied" },
-          ].map((tab) => (
-            <button
-              key={tab.id}
-              onClick={() => setFilter(tab.id as typeof filter)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                filter === tab.id ? "bg-blue-700 text-white" : "bg-white text-slate-700 border border-slate-300"
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        <div className="relative w-full md:w-64">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-          <input
-            type="text"
-            placeholder="Search name, phone, seat, locker..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full pl-9 pr-3 py-1.5 bg-white text-slate-900 border border-slate-300 rounded-lg text-xs"
-          />
-        </div>
-      </div>
-
-      {/* Color Legend */}
-      <div className="flex flex-wrap gap-4 text-xs mb-4 bg-white p-3 rounded-xl border border-slate-200 text-slate-700">
-        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-emerald-400"></span> Available</span>
-        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-blue-500"></span> Occupied</span>
-        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-amber-400"></span> Due in 3 Days</span>
-        <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-rose-500"></span> Overdue</span>
-      </div>
-
-      {/* Live Seat Grid */}
-      {loading ? (
-        <p className="text-center py-10 text-slate-500">Loading seat map...</p>
       ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-3 mb-8">
-          {filteredSeats.map((seat) => (
-            <div
-              key={seat.id}
-              onClick={() => openSeatModal(seat)}
-              className="bg-white rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition cursor-pointer overflow-hidden"
-            >
-              <div className="bg-slate-800 text-white text-xs font-bold py-1 px-2 flex justify-between items-center">
-                <span>SEAT {seat.seat_number.toString().padStart(2, "0")}</span>
-                {seat.locker_no && (
-                  <span className="bg-amber-400 text-slate-900 text-[9px] px-1.5 rounded font-extrabold">
-                    L-{seat.locker_no}
-                  </span>
-                )}
-              </div>
-
-              {seat.is_full_day ? (
-                <div className={`p-3 text-center border-t ${getStatusColor(seat.morning_student, seat.morning_due)}`}>
-                  <p className="text-[10px] font-bold uppercase tracking-wider">FULL DAY</p>
-                  <p className="text-[9px] opacity-80 truncate">{seat.full_day_timing || "7:00 AM - 10:00 PM"}</p>
-                  <p className="text-xs font-bold truncate mt-1">{seat.morning_student}</p>
-                </div>
+        <>
+          {/* Summary Cards */}
+          <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">
+            <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
+              <p className="text-[11px] text-slate-500 font-medium">Total Capacity</p>
+              <p className="text-xl font-bold text-slate-900">{seats.length}</p>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
+              <p className="text-[11px] text-slate-500 font-medium">Morning Available</p>
+              <p className="text-xl font-bold text-emerald-600">{morningFree}</p>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
+              <p className="text-[11px] text-slate-500 font-medium">Evening Available</p>
+              <p className="text-xl font-bold text-emerald-600">{eveningFree}</p>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
+              <p className="text-[11px] text-slate-500 font-medium">Fees Due / Expiring</p>
+              <p className="text-xl font-bold text-rose-600">{urgentList.length}</p>
+            </div>
+            <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200 col-span-2 md:col-span-1">
+              <p className="text-[11px] text-slate-500 font-medium">Monthly Revenue</p>
+              {isProPlan ? (
+                <p className="text-xl font-bold text-blue-700 flex items-center">
+                  <IndianRupee className="w-4 h-4" />{monthlyExpectedCollection.toLocaleString("en-IN")}
+                </p>
               ) : (
-                <div className="divide-y divide-slate-200">
-                  <div className={`p-2 ${getStatusColor(seat.morning_student, seat.morning_due)}`}>
-                    <div className="flex justify-between text-[9px] font-bold gap-1">
-                      <span className="truncate">{seat.morning_timing || "7am–3pm"}</span>
-                      <span>{seat.morning_student ? "Booked" : "Free"}</span>
-                    </div>
-                    <p className="text-xs font-semibold truncate mt-0.5">
-                      {seat.morning_student || "+ Assign"}
-                    </p>
-                  </div>
-                  <div className={`p-2 ${getStatusColor(seat.evening_student, seat.evening_due)}`}>
-                    <div className="flex justify-between text-[9px] font-bold gap-1">
-                      <span className="truncate">{seat.evening_timing || "3pm–10pm"}</span>
-                      <span>{seat.evening_student ? "Booked" : "Free"}</span>
-                    </div>
-                    <p className="text-xs font-semibold truncate mt-0.5">
-                      {seat.evening_student || "+ Assign"}
-                    </p>
-                  </div>
-                </div>
+                <button
+                  onClick={() => setShowPlanModal(true)}
+                  className="text-xs font-bold text-amber-700 mt-1 flex items-center gap-1 underline"
+                >
+                  <Lock className="w-3.5 h-3.5" /> Unlock PRO
+                </button>
               )}
             </div>
-          ))}
-        </div>
+          </div>
+
+          {/* Search & Filter Row */}
+          <div className="flex flex-col md:flex-row justify-between gap-3 mb-4">
+            <div className="flex flex-wrap gap-2">
+              {[
+                { id: "ALL", label: "All Seats" },
+                { id: "MORNING", label: "Morning Available" },
+                { id: "EVENING", label: "Evening Available" },
+                { id: "FULL_DAY", label: "Full Day Occupied" },
+              ].map((tab) => (
+                <button
+                  key={tab.id}
+                  onClick={() => setFilter(tab.id as typeof filter)}
+                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                    filter === tab.id ? "bg-blue-700 text-white" : "bg-white text-slate-700 border border-slate-300"
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="relative w-full md:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+              <input
+                type="text"
+                placeholder="Search name, phone, seat, locker..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                className="w-full pl-9 pr-3 py-1.5 bg-white text-slate-900 border border-slate-300 rounded-lg text-xs"
+              />
+            </div>
+          </div>
+
+          {/* Color Legend */}
+                    {/* Color Legend */}
+          <div className="flex flex-wrap gap-4 text-xs mb-4 bg-white p-3 rounded-xl border border-slate-200 text-slate-700">
+            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-emerald-400"></span> Available</span>
+            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-blue-500"></span> Occupied</span>
+            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-amber-400"></span> Due in 3 Days</span>
+            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-rose-500"></span> Overdue</span>
+          </div>
+
+          {/* Live Seat Grid */}
+          {loading ? (
+            <p className="text-center py-10 text-slate-500">Loading seat map...</p>
+          ) : (
+            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-3 mb-8">
+              {filteredSeats.map((seat) => (
+                <div
+                  key={seat.id}
+                  onClick={() => openSeatModal(seat)}
+                  className="bg-white rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition cursor-pointer overflow-hidden"
+                >
+                  <div className="bg-slate-800 text-white text-xs font-bold py-1 px-2 flex justify-between items-center">
+                    <span>SEAT {seat.seat_number.toString().padStart(2, "0")}</span>
+                    {seat.locker_no && (
+                      <span className="bg-amber-400 text-slate-900 text-[9px] px-1.5 rounded font-extrabold">
+                        L-{seat.locker_no}
+                      </span>
+                    )}
+                  </div>
+
+                  {seat.is_full_day ? (
+                    <div className={`p-3 text-center border-t ${getStatusColor(seat.morning_student, seat.morning_due)}`}>
+                      <p className="text-[10px] font-bold uppercase tracking-wider">FULL DAY</p>
+                      <p className="text-[9px] opacity-80 truncate">{seat.full_day_timing || "7:00 AM - 10:00 PM"}</p>
+                      <p className="text-xs font-bold truncate mt-1">{seat.morning_student}</p>
+                    </div>
+                  ) : (
+                    <div className="divide-y divide-slate-200">
+                      <div className={`p-2 ${getStatusColor(seat.morning_student, seat.morning_due)}`}>
+                        <div className="flex justify-between text-[9px] font-bold gap-1">
+                          <span className="truncate">{seat.morning_timing || "7am–3pm"}</span>
+                          <span>{seat.morning_student ? "Booked" : "Free"}</span>
+                        </div>
+                        <p className="text-xs font-semibold truncate mt-0.5">
+                          {seat.morning_student || "+ Assign"}
+                        </p>
+                      </div>
+                      <div className={`p-2 ${getStatusColor(seat.evening_student, seat.evening_due)}`}>
+                        <div className="flex justify-between text-[9px] font-bold gap-1">
+                          <span className="truncate">{seat.evening_timing || "3pm–10pm"}</span>
+                          <span>{seat.evening_student ? "Booked" : "Free"}</span>
+                        </div>
+                        <p className="text-xs font-semibold truncate mt-0.5">
+                          {seat.evening_student || "+ Assign"}
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Urgent Fee Reminders Section */}
+          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+            <div className="flex justify-between items-center mb-3">
+              <h2 className="text-base md:text-lg font-bold text-slate-900 flex items-center gap-2">
+                <AlertCircle className="w-5 h-5 text-rose-600" />
+                Pending & Upcoming Fee Renewals (Due Within 3 Days)
+              </h2>
+              {!isProPlan && (
+                <button
+                  onClick={() => setShowPlanModal(true)}
+                  className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2.5 py-1 rounded-full underline"
+                >
+                  Upgrade to PRO
+                </button>
+              )}
+            </div>
+
+            {urgentList.length === 0 ? (
+              <p className="text-sm text-slate-500">All student fees are up to date. No pending dues.</p>
+            ) : (
+              <div className="space-y-2">
+                {urgentList.map((item, idx) => (
+                  <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200 gap-2">
+                    <div>
+                      <p className="font-semibold text-sm text-slate-900">
+                        {item.name} <span className="text-xs text-slate-500">(Seat {item.seat.seat_number} • {item.shift})</span>
+                      </p>
+                      <p className="text-xs text-rose-600 font-medium">
+                        Fee: ₹{item.fee} • {item.days < 0 ? `${Math.abs(item.days)} days overdue` : item.days === 0 ? "Due today" : `Due in ${item.days} days`}
+                      </p>
+                    </div>
+                    {isProPlan ? (
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => copyReminder(item.name, item.seat.seat_number, item.shift, item.fee)}
+                          className="bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-semibold px-3 py-2 rounded-lg"
+                        >
+                          Copy Text
+                        </button>
+                        <a
+                          href={getWhatsAppUrl(item.phone, item.name, item.seat.seat_number, item.shift, item.fee)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-1.5"
+                        >
+                          <MessageCircle className="w-4 h-4" /> Send WhatsApp
+                        </a>
+                      </div>
+                    ) : (
+                      <button
+                        onClick={() => setShowPlanModal(true)}
+                        className="bg-amber-100 text-amber-800 text-xs font-bold px-3 py-2 rounded-lg flex items-center gap-1"
+                      >
+                        <Lock className="w-3.5 h-3.5" /> Unlock in PRO
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </>
       )}
 
-      {/* Urgent Fee Reminders Section */}
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
-        <div className="flex justify-between items-center mb-3">
-          <h2 className="text-base md:text-lg font-bold text-slate-900 flex items-center gap-2">
-            <AlertCircle className="w-5 h-5 text-rose-600" />
-            Pending & Upcoming Fee Renewals (Due Within 3 Days)
-          </h2>
-          {!isProPlan && (
-            <span className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2.5 py-1 rounded-full">
-              WhatsApp Locked (BASIC Plan)
-            </span>
-          )}
-        </div>
-
-        {urgentList.length === 0 ? (
-          <p className="text-sm text-slate-500">All student fees are up to date. No pending dues.</p>
-        ) : (
-          <div className="space-y-2">
-            {urgentList.map((item, idx) => (
-              <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between p-3 bg-slate-50 rounded-xl border border-slate-200 gap-2">
-                <div>
-                  <p className="font-semibold text-sm text-slate-900">
-                    {item.name} <span className="text-xs text-slate-500">(Seat {item.seat.seat_number} • {item.shift})</span>
-                  </p>
-                  <p className="text-xs text-rose-600 font-medium">
-                    Fee: ₹{item.fee} • {item.days < 0 ? `${Math.abs(item.days)} days overdue` : item.days === 0 ? "Due today" : `Due in ${item.days} days`}
-                  </p>
-                </div>
-                {isProPlan ? (
-                  <div className="flex gap-2">
-                    <button
-                      onClick={() => copyReminder(item.name, item.seat.seat_number, item.shift, item.fee)}
-                      className="bg-slate-200 hover:bg-slate-300 text-slate-800 text-xs font-semibold px-3 py-2 rounded-lg"
-                    >
-                      Copy Text
-                    </button>
-                    <a
-                      href={getWhatsAppUrl(item.phone, item.name, item.seat.seat_number, item.shift, item.fee)}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold px-3 py-2 rounded-lg flex items-center justify-center gap-1.5"
-                    >
-                      <MessageCircle className="w-4 h-4" /> Send WhatsApp
-                    </a>
-                  </div>
-                ) : (
-                  <button
-                    onClick={() => alert("Upgrade to SeatMitra PRO (₹999/mo) to unlock 1-Click WhatsApp Fee Reminders!")}
-                    className="bg-slate-200 text-slate-600 text-xs font-semibold px-3 py-2 rounded-lg flex items-center gap-1"
-                  >
-                    <Lock className="w-3.5 h-3.5" /> PRO Feature
-                  </button>
-                )}
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
       <footer className="text-center text-xs text-slate-500 mt-8">
-        Powered by <span className="font-bold text-slate-700">SeatMitra</span> • Smart Library Management System
+        Powered by <span className="font-bold text-slate-700">SeatMitra</span> • Support: +91 7880752411
       </footer>
+
+      {/* SELF-SERVICE PLAN & ACTIVATION MODAL */}
+      {showPlanModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+          <div className="bg-white text-slate-900 rounded-2xl max-w-lg w-full p-5 shadow-2xl max-h-[90vh] overflow-y-auto">
+            <div className="flex justify-between items-center border-b border-slate-200 pb-3 mb-4">
+              <h3 className="text-lg font-bold text-slate-900">Choose & Activate Your Plan</h3>
+              <button onClick={() => setShowPlanModal(false)} className="text-slate-600">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Billing Cycle Switch */}
+            <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-4">
+              <button
+                type="button"
+                onClick={() => setChosenCycle("MONTHLY")}
+                className={`py-1.5 rounded-lg text-xs font-bold ${chosenCycle === "MONTHLY" ? "bg-white text-blue-700 shadow-sm" : "text-slate-600"}`}
+              >
+                Monthly (30 Days)
+              </button>
+              <button
+                type="button"
+                onClick={() => setChosenCycle("QUARTERLY")}
+                className={`py-1.5 rounded-lg text-xs font-bold ${chosenCycle === "QUARTERLY" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600"}`}
+              >
+                Quarterly (90 Days • Save ₹300)
+              </button>
+            </div>
+
+            {/* Plan Cards */}
+            <div className="grid grid-cols-2 gap-3 mb-4">
+              <div
+                onClick={() => setChosenPlan("BASIC")}
+                className={`p-3.5 rounded-xl border-2 cursor-pointer transition ${
+                  chosenPlan === "BASIC" ? "border-blue-600 bg-blue-50/50" : "border-slate-200"
+                }`}
+              >
+                <p className="text-xs font-extrabold text-slate-800">BASIC PLAN</p>
+                <p className="text-xl font-extrabold text-slate-900 mt-1">
+                  {chosenCycle === "MONTHLY" ? "₹499" : "₹1,299"}
+                  <span className="text-xs font-normal text-slate-500">/{chosenCycle === "MONTHLY" ? "mo" : "3 mo"}</span>
+                </p>
+                <ul className="text-[11px] text-slate-600 mt-2 space-y-1">
+                  <li>• Live 2-Slot Seat Map</li>
+                  <li>• Custom Shift Timings</li>
+                  <li>• Locker & Search</li>
+                </ul>
+              </div>
+
+              <div
+                onClick={() => setChosenPlan("PRO")}
+                className={`p-3.5 rounded-xl border-2 cursor-pointer transition relative ${
+                  chosenPlan === "PRO" ? "border-emerald-600 bg-emerald-50/50" : "border-slate-200"
+                }`}
+              >
+                <span className="absolute -top-2.5 right-2 bg-emerald-600 text-white text-[9px] font-bold px-2 py-0.5 rounded-full">
+                  BEST VALUE
+                </span>
+                <p className="text-xs font-extrabold text-emerald-800">PRO PLAN</p>
+                <p className="text-xl font-extrabold text-slate-900 mt-1">
+                  {chosenCycle === "MONTHLY" ? "₹899" : "₹2,399"}
+                  <span className="text-xs font-normal text-slate-500">/{chosenCycle === "MONTHLY" ? "mo" : "3 mo"}</span>
+                </p>
+                <ul className="text-[11px] text-slate-700 mt-2 space-y-1">
+                  <li>• Everything in BASIC</li>
+                  <li>• 1-Click WhatsApp Alerts</li>
+                  <li>• 1-Page PDF Receipts</li>
+                  <li>• Monthly Revenue Report</li>
+                </ul>
+              </div>
+            </div>
+
+            {/* UPI Payment & Instant Activation Form */}
+            <form onSubmit={handleSelfActivatePlan} className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3">
+              <div className="text-xs text-slate-700">
+                <p className="font-bold text-slate-900">Step 1: Pay via UPI (PhonePe / GPay / Paytm)</p>
+                <p className="mt-1">
+                  UPI ID: <span className="font-mono font-bold bg-white px-2 py-0.5 rounded border">{FOUNDER_UPI_ID}</span>
+                </p>
+                <p className="mt-1 text-emerald-700 font-bold">
+                  Amount to Pay: {chosenPlan === "BASIC" ? (chosenCycle === "MONTHLY" ? "₹499" : "₹1,299") : chosenCycle === "MONTHLY" ? "₹899" : "₹2,399"}
+                </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">
+                  Step 2: Enter 12-Digit UPI Transaction ID (UTR)
+                </label>
+                <input
+                  type="text"
+                  required
+                  minLength={6}
+                  placeholder="e.g. 436512890123"
+                  value={utrNumber}
+                  onChange={(e) => setUtrNumber(e.target.value)}
+                  className="w-full border border-slate-300 rounded-lg p-2 text-sm text-slate-900 bg-white"
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full bg-blue-700 hover:bg-blue-800 text-white font-bold py-2.5 rounded-xl text-sm"
+              >
+                Verify & Activate {chosenPlan} Plan Instantly
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* DIGITAL RECEIPT MODAL */}
       {activeReceipt && (
@@ -1054,7 +1448,6 @@ export default function SeatMitraApp() {
               </button>
             </div>
 
-            {/* Printable Receipt Card */}
             <div id="printable-receipt" className="border-2 border-slate-800 rounded-xl p-4 bg-slate-50 relative overflow-hidden">
               <div className="flex justify-between items-start border-b border-slate-300 pb-3 mb-3">
                 <div>
@@ -1187,52 +1580,22 @@ export default function SeatMitraApp() {
                   </div>
                 )}
 
-                                {selectedSeat.evening_student && (
+                {selectedSeat.evening_student && (
                   <div className="bg-blue-50 p-3 rounded-xl border border-blue-200">
                     <p className="text-xs font-bold text-blue-800">
                       EVENING ({selectedSeat.evening_timing || "3:00 PM - 10:00 PM"})
                     </p>
-                    <p className="font-bold text-sm text-slate-900">
-                      {selectedSeat.evening_student} ({selectedSeat.evening_phone})
-                    </p>
-                    <p className="text-xs text-slate-700">
-                      Next Due: {selectedSeat.evening_due} • ₹{selectedSeat.evening_fee}
-                    </p>
+                    <p className="font-bold text-sm text-slate-900">{selectedSeat.evening_student} ({selectedSeat.evening_phone})</p>
+                    <p className="text-xs text-slate-700">Next Due: {selectedSeat.evening_due} • ₹{selectedSeat.evening_fee}</p>
                     <div className="flex flex-wrap gap-1.5 mt-2">
-                      <button
-                        onClick={() => handleRenew(selectedSeat, "EVENING")}
-                        className="bg-emerald-600 text-white text-xs px-2.5 py-1 rounded font-medium"
-                      >
-                        Renew (+30d)
-                      </button>
-                      <button
-                        onClick={() => openDigitalReceipt(selectedSeat, "EVENING")}
-                        className="bg-indigo-600 text-white text-xs px-2.5 py-1 rounded font-medium flex items-center gap-1"
-                      >
+                      <button onClick={() => handleRenew(selectedSeat, "EVENING")} className="bg-emerald-600 text-white text-xs px-2.5 py-1 rounded font-medium">Renew (+30d)</button>
+                      <button onClick={() => openDigitalReceipt(selectedSeat, "EVENING")} className="bg-indigo-600 text-white text-xs px-2.5 py-1 rounded font-medium flex items-center gap-1">
                         <FileText className="w-3 h-3" /> Receipt
                       </button>
                       {isProPlan && (
-                        <a
-                          href={getWhatsAppUrl(
-                            selectedSeat.evening_phone,
-                            selectedSeat.evening_student,
-                            selectedSeat.seat_number,
-                            "Evening",
-                            selectedSeat.evening_fee
-                          )}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="bg-blue-600 text-white text-xs px-2.5 py-1 rounded font-medium"
-                        >
-                          WhatsApp
-                        </a>
+                        <a href={getWhatsAppUrl(selectedSeat.evening_phone, selectedSeat.evening_student, selectedSeat.seat_number, "Evening", selectedSeat.evening_fee)} target="_blank" rel="noopener noreferrer" className="bg-blue-600 text-white text-xs px-2.5 py-1 rounded font-medium">WhatsApp</a>
                       )}
-                      <button
-                        onClick={() => handleVacate(selectedSeat, "EVENING")}
-                        className="bg-rose-600 text-white text-xs px-2.5 py-1 rounded font-medium"
-                      >
-                        Vacate
-                      </button>
+                      <button onClick={() => handleVacate(selectedSeat, "EVENING")} className="bg-rose-600 text-white text-xs px-2.5 py-1 rounded font-medium">Vacate</button>
                     </div>
                   </div>
                 )}
