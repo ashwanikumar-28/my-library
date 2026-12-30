@@ -32,9 +32,9 @@ const supabase = createClient(
 );
 
 // ADMIN CREDENTIALS (Aap inhe apni marzi se badal sakte hain)
-const ADMIN_LOGIN_ID = "admin";
-const ADMIN_PASSWORD = "seatmitra9999";
-const FOUNDER_UPI_ID = "7880752411@ybl"; // Yahan apni asli UPI ID daal dein
+const ADMIN_LOGIN_ID = "AJ2220";
+const ADMIN_PASSWORD = "AJ@2220";
+const FOUNDER_UPI_ID = "rs3751993@oksbi"; // Yahan apni asli UPI ID daal dein
 
 type Library = {
   id: number;
