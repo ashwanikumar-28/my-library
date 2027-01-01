@@ -3,7 +3,6 @@
 import React, { useEffect, useState } from "react";
 import { createClient } from "@supabase/supabase-js";
 import { jsPDF } from "jspdf";
-import QRCode from "qrcode";
 import {
   MessageCircle,
   Plus,
@@ -1609,7 +1608,7 @@ export default function SeatMitraApp() {
             </button>
           )}
           <button
-            onClick={async () => {const url = await QRCode.toDataURL(admissionLink, { width: 220, margin: 2 });setQrDataUrl(url);setShowQrModal(true);}}
+            onClick={() => setShowQrModal(true)}
             className="bg-white text-blue-800 hover:bg-blue-50 px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow-sm"
           >
             <QrCode className="w-3.5 h-3.5" /> Admission QR
@@ -1976,7 +1975,7 @@ export default function SeatMitraApp() {
             Expenses
           </button>
           <button
-            onClick={async () => {const url = await QRCode.toDataURL(admissionLink, { width: 220, margin: 2 });setQrDataUrl(url);setShowQrModal(true);}}
+            onClick={() => setShowQrModal(true)}
             className="flex flex-col items-center text-[10px] font-bold px-3 py-1 rounded-xl text-slate-500"
           >
             <QrCode className="w-5 h-5 mb-0.5" />
@@ -1997,11 +1996,11 @@ export default function SeatMitraApp() {
               Print this QR code for your reception desk. New students scan it to fill their admission form directly into your dashboard!
             </p>
             <div className="bg-white p-3 rounded-2xl border-2 border-slate-800 inline-block mb-3">
-              {qrDataUrl ? (
-                <img src={qrDataUrl} alt="Student Admission QR" className="w-44 h-44 mx-auto" />
-              ) : (
-                <div className="w-44 h-44 flex items-center justify-center text-xs text-slate-500">Generating QR...</div>
-              )}
+              <img
+                src={`https://quickchart.io{encodeURIComponent(admissionLink)}`}
+                alt="Student Admission QR"
+                className="w-44 h-44 mx-auto"
+              />
             </div>
             <p className="text-[11px] font-mono bg-slate-100 p-2 rounded-lg break-all text-slate-700 mb-3">
               {admissionLink}
@@ -2018,6 +2017,7 @@ export default function SeatMitraApp() {
           </div>
         </div>
       )}
+
 
       {/* APPROVE ADMISSION REQUEST MODAL */}
       {approvingReq && (
