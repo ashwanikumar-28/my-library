@@ -122,7 +122,10 @@ export default function SeatMitraApp() {
 
   // Role & Auth states
   const [role, setRole] = useState<"GUEST" | "LIBRARY" | "ADMIN">("GUEST");
-  const [authMode, setAuthMode] = useState<"LOGIN" | "REGISTER">("LOGIN");
+  const [authMode, setAuthMode] = useState<"LOGIN" | "REGISTER" | "STUDENT">("LOGIN");
+  const [stuSearchPhone, setStuSearchPhone] = useState("");
+  const [stuResults, setStuResults] = useState<{ libraryName: string; seatNo: number; lockerNo: string | null; shift: string; timing: string; due: string; fee: number; studentName: string }[]>([]);
+  const [stuSearched, setStuSearched] = useState(false);
   const [currentLibrary, setCurrentLibrary] = useState<Library | null>(null);
   const [authError, setAuthError] = useState("");
   const [authLoading, setAuthLoading] = useState(true);
@@ -364,6 +367,67 @@ export default function SeatMitraApp() {
     loadDashboardData(libData.id);
     setRegSubmitting(false);
   };
+  const handleStudentLookup = async (e: React.FormEvent) => {
+  e.preventDefault();
+  const cleanPhone = stuSearchPhone.replace(/\D/g, "").slice(-10);
+  if (cleanPhone.length < 10) {
+    alert("Please enter a valid 10-digit mobile number.");
+    return;
+  }
+
+  const { data: allSeats } = await supabase
+    .from("seats")
+    .select("*, libraries(library_name)")
+    .or(`morning_phone.ilike.%${cleanPhone}%,evening_phone.ilike.%${cleanPhone}%`);
+
+  const foundList: typeof stuResults = [];
+  if (allSeats) {
+    allSeats.forEach((s: any) => {
+      const libName = s.libraries?.library_name || "Self-Study Library";
+      if (s.is_full_day && s.morning_phone?.includes(cleanPhone)) {
+        foundList.push({
+          libraryName: libName,
+          seatNo: s.seat_number,
+          lockerNo: s.locker_no,
+          shift: "Full Day",
+          timing: s.full_day_timing || "7:00 AM - 10:00 PM",
+          due: s.morning_due || "",
+          fee: s.morning_fee,
+          studentName: s.morning_student || "Student",
+        });
+      } else {
+        if (s.morning_phone?.includes(cleanPhone)) {
+          foundList.push({
+            libraryName: libName,
+            seatNo: s.seat_number,
+            lockerNo: s.locker_no,
+            shift: "Morning Shift",
+            timing: s.morning_timing || "7:00 AM - 3:00 PM",
+            due: s.morning_due || "",
+            fee: s.morning_fee,
+            studentName: s.morning_student || "Student",
+          });
+        }
+        if (s.evening_phone?.includes(cleanPhone)) {
+          foundList.push({
+            libraryName: libName,
+            seatNo: s.seat_number,
+            lockerNo: s.locker_no,
+            shift: "Evening Shift",
+            timing: s.evening_timing || "3:00 PM - 10:00 PM",
+            due: s.evening_due || "",
+            fee: s.evening_fee,
+            studentName: s.evening_student || "Student",
+          });
+        }
+      }
+    });
+  }
+
+  setStuResults(foundList);
+  setStuSearched(true);
+};
+
 
   const handleLogout = () => {
     localStorage.removeItem("seatmitra_role");
@@ -1053,18 +1117,18 @@ export default function SeatMitraApp() {
             <p className="text-xs text-slate-600 mt-0.5">Smart Self-Study Library Management</p>
           </div>
 
-          <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-5">
+          <div className="grid grid-cols-3 bg-slate-100 p-1 rounded-xl mb-5">
             <button
               type="button"
               onClick={() => {
                 setAuthMode("LOGIN");
                 setAuthError("");
               }}
-              className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+              className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition ${
                 authMode === "LOGIN" ? "bg-white text-blue-700 shadow-sm" : "text-slate-600"
               }`}
             >
-              <LogIn className="w-3.5 h-3.5" /> Login
+              <LogIn className="w-3.5 h-3.5" /> Owner Login
             </button>
             <button
               type="button"
@@ -1072,11 +1136,24 @@ export default function SeatMitraApp() {
                 setAuthMode("REGISTER");
                 setAuthError("");
               }}
-              className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1.5 transition ${
+              className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition ${
                 authMode === "REGISTER" ? "bg-white text-blue-700 shadow-sm" : "text-slate-600"
               }`}
             >
-              <UserPlus className="w-3.5 h-3.5" /> Register Library
+              <UserPlus className="w-3.5 h-3.5" /> Register
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setAuthMode("STUDENT");
+                setAuthError("");
+                setStuSearched(false);
+              }}
+              className={`py-2 rounded-lg text-xs font-bold flex items-center justify-center gap-1 transition ${
+                authMode === "STUDENT" ? "bg-white text-emerald-700 shadow-sm" : "text-slate-600"
+              }`}
+            >
+              <Search className="w-3.5 h-3.5" /> Student
             </button>
           </div>
 
@@ -1086,8 +1163,7 @@ export default function SeatMitraApp() {
               <span>{authError}</span>
             </div>
           )}
-
-          {authMode === "LOGIN" ? (
+          {authMode === "LOGIN" && (
             <form onSubmit={handleUnifiedLogin} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-700 mb-1">Login ID</label>
@@ -1118,7 +1194,155 @@ export default function SeatMitraApp() {
                 Sign In
               </button>
             </form>
-          ) : (
+          )}
+
+          {authMode === "REGISTER" && (
+            <form onSubmit={handleSelfRegister} className="space-y-3">
+              <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] p-2.5 rounded-xl font-medium text-center">
+                Start with a <b>30-Day FREE PRO Trial</b> • Instant Setup
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Library Name</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Shiksha Central Library"
+                  value={regLibName}
+                  onChange={(e) => setRegLibName(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Owner WhatsApp</label>
+                  <input
+                    type="tel"
+                    required
+                    placeholder="10-digit mobile"
+                    value={regPhone}
+                    onChange={(e) => setRegPhone(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Total Seats</label>
+                  <input
+                    type="number"
+                    required
+                    min="10"
+                    max="300"
+                    value={regSeats}
+                    onChange={(e) => setRegSeats(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Area / City</label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Munshi Pulia, Indira Nagar"
+                  value={regLocation}
+                  onChange={(e) => setRegLocation(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Create Login ID</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. shiksha01"
+                    value={regLoginId}
+                    onChange={(e) => setRegLoginId(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Create Password</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Min 4 chars"
+                    value={regPassword}
+                    onChange={(e) => setRegPassword(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+              </div>
+
+              <button
+                type="submit"
+                disabled={regSubmitting}
+                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-semibold py-2.5 rounded-xl text-sm shadow-sm mt-1"
+              >
+                {regSubmitting ? "Creating Your Library..." : "Register & Start 30-Day Free Trial"}
+              </button>
+            </form>
+          )}
+
+          {authMode === "STUDENT" && (
+            <div className="space-y-4">
+              <form onSubmit={handleStudentLookup} className="space-y-3">
+                <p className="text-xs text-slate-600 text-center">
+                  Enter your registered WhatsApp mobile number to check your seat number, shift timing, and fee validity.
+                </p>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Registered Mobile Number</label>
+                  <input
+                    type="tel"
+                    required
+                    placeholder="e.g. 9876543210"
+                    value={stuSearchPhone}
+                    onChange={(e) => setStuSearchPhone(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm shadow-sm"
+                >
+                  Check My Seat & Fee Status
+                </button>
+              </form>
+
+              {stuSearched && (
+                <div className="space-y-2.5 pt-2 border-t border-slate-200">
+                  {stuResults.length === 0 ? (
+                    <p className="text-xs text-center text-rose-600 font-semibold py-2">
+                      No active seat found for this number. Please check with your library desk.
+                    </p>
+                  ) : (
+                    stuResults.map((item, i) => {
+                      const daysLeft = getDaysDiff(item.due) ?? 0;
+                      return (
+                        <div key={i} className="bg-slate-50 border border-slate-200 rounded-xl p-3 text-xs space-y-1">
+                          <div className="flex justify-between items-center">
+                            <span className="font-extrabold text-blue-700 text-sm">{item.libraryName}</span>
+                            <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold ${daysLeft < 0 ? "bg-rose-100 text-rose-700" : "bg-emerald-100 text-emerald-700"}`}>
+                              {daysLeft < 0 ? "Fee Overdue" : `${daysLeft} days left`}
+                            </span>
+                          </div>
+                          <p className="text-slate-800">Student: <b>{item.studentName}</b></p>
+                          <p className="text-slate-800">
+                            Seat No: <b>{item.seatNo}</b> {item.lockerNo ? `• Locker: ${item.lockerNo}` : ""}
+                          </p>
+                          <p className="text-slate-700">Shift: <b>{item.shift}</b> ({item.timing})</p>
+                          <p className="text-slate-700">Next Due Date: <b>{item.due}</b> • Fee: <b>₹{item.fee}</b></p>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+            </div>
+          )}: (
             <form onSubmit={handleSelfRegister} className="space-y-3">
               <div className="bg-emerald-50 border border-emerald-200 text-emerald-800 text-[11px] p-2.5 rounded-xl font-medium text-center">
                 Start with a <b>30-Day FREE PRO Trial</b> • Instant Setup
