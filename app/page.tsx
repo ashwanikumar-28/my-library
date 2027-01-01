@@ -1431,7 +1431,7 @@ export default function SeatMitraApp() {
                 {regSubmitting ? "Creating Your Library..." : "Register & Start 30-Day Free Trial"}
               </button>
             </form>
-          )}
+          )
 
           <p className="text-center text-[11px] text-slate-400 mt-5 pt-3 border-t border-slate-100">
             Single-Device Protected • SeatMitra SaaS
