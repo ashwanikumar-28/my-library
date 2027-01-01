@@ -24,6 +24,12 @@ import {
   UserPlus,
   LogIn,
   Sparkles,
+  QrCode,
+  Image as ImageIcon,
+  Wallet,
+  LayoutGrid,
+  Bell,
+  Copy,
 } from "lucide-react";
 
 const supabase = createClient(
@@ -31,10 +37,9 @@ const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 );
 
-// ADMIN CREDENTIALS (Aap inhe apni marzi se badal sakte hain)
-const ADMIN_LOGIN_ID = "AJ2220";
-const ADMIN_PASSWORD = "AJ@2220";
-const FOUNDER_UPI_ID = "rs3751993@oksbi"; // Yahan apni asli UPI ID daal dein
+const ADMIN_LOGIN_ID = "admin";
+const ADMIN_PASSWORD = "seatmitra9999";
+const FOUNDER_UPI_ID = "7880752411@ybl";
 
 type Library = {
   id: number;
@@ -72,6 +77,24 @@ type Seat = {
   is_full_day: boolean;
 };
 
+type AdmissionRequest = {
+  id: number;
+  library_id: number;
+  student_name: string;
+  student_phone: string;
+  preferred_shift: "MORNING" | "EVENING" | "FULL_DAY";
+  joining_date: string;
+  status: string;
+};
+
+type ExpenseItem = {
+  id: number;
+  library_id: number;
+  title: string;
+  amount: number;
+  expense_date: string;
+};
+
 type ReceiptData = {
   receiptNo: string;
   libraryName: string;
@@ -88,6 +111,15 @@ type ReceiptData = {
 };
 
 export default function SeatMitraApp() {
+  // Public Student Admission Form Mode (?join=library_login_id)
+  const [joinLibCode, setJoinLibCode] = useState<string | null>(null);
+  const [joinLibraryInfo, setJoinLibraryInfo] = useState<Library | null>(null);
+  const [pubName, setPubName] = useState("");
+  const [pubPhone, setPubPhone] = useState("");
+  const [pubShift, setPubShift] = useState<"MORNING" | "EVENING" | "FULL_DAY">("MORNING");
+  const [pubJoinDate, setPubJoinDate] = useState("");
+  const [pubSubmitted, setPubSubmitted] = useState(false);
+
   // Role & Auth states
   const [role, setRole] = useState<"GUEST" | "LIBRARY" | "ADMIN">("GUEST");
   const [authMode, setAuthMode] = useState<"LOGIN" | "REGISTER">("LOGIN");
@@ -113,12 +145,26 @@ export default function SeatMitraApp() {
   const [adminSearch, setAdminSearch] = useState("");
 
   // Library Dashboard states
+  const [mobileTab, setMobileTab] = useState<"SEATS" | "DUES" | "EXPENSES">("SEATS");
   const [seats, setSeats] = useState<Seat[]>([]);
+  const [requests, setRequests] = useState<AdmissionRequest[]>([]);
+  const [expenses, setExpenses] = useState<ExpenseItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [filter, setFilter] = useState<"ALL" | "MORNING" | "EVENING" | "FULL_DAY">("ALL");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedSeat, setSelectedSeat] = useState<Seat | null>(null);
   const [activeReceipt, setActiveReceipt] = useState<ReceiptData | null>(null);
+
+  // QR & Approval Modal states
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [approvingReq, setApprovingReq] = useState<AdmissionRequest | null>(null);
+  const [approveSeatId, setApproveSeatId] = useState<number>(0);
+  const [approveFee, setApproveFee] = useState("800");
+  const [approveTiming, setApproveTiming] = useState("7:00 AM - 3:00 PM");
+
+  // Expense Form states
+  const [expTitle, setExpTitle] = useState("");
+  const [expAmount, setExpAmount] = useState("");
 
   // Self-Service Plan Modal states
   const [showPlanModal, setShowPlanModal] = useState(false);
@@ -145,6 +191,16 @@ export default function SeatMitraApp() {
   };
 
   useEffect(() => {
+    // Check if opened via Student Admission QR (?join=...)
+    const params = new URLSearchParams(window.location.search);
+    const joinCode = params.get("join");
+    if (joinCode) {
+      setJoinLibCode(joinCode);
+      setPubJoinDate(new Date().toISOString().split("T")[0]);
+      loadPublicLibrary(joinCode);
+      return;
+    }
+
     const savedRole = localStorage.getItem("seatmitra_role");
     const savedLibId = localStorage.getItem("seatmitra_lib_id");
 
@@ -158,6 +214,30 @@ export default function SeatMitraApp() {
       setAuthLoading(false);
     }
   }, []);
+
+  const loadPublicLibrary = async (code: string) => {
+    const { data } = await supabase
+      .from("libraries")
+      .select("*")
+      .eq("login_id", code.trim())
+      .single();
+    if (data) setJoinLibraryInfo(data);
+    setAuthLoading(false);
+  };
+
+  const handlePublicFormSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!joinLibraryInfo) return;
+    await supabase.from("admission_requests").insert({
+      library_id: joinLibraryInfo.id,
+      student_name: pubName.trim(),
+      student_phone: pubPhone.trim(),
+      preferred_shift: pubShift,
+      joining_date: pubJoinDate,
+      status: "PENDING",
+    });
+    setPubSubmitted(true);
+  };
 
   const verifyLibrarySession = async (libId: number) => {
     const { data, error } = await supabase
@@ -176,13 +256,12 @@ export default function SeatMitraApp() {
       } else {
         setCurrentLibrary({ ...data, plan_type: data.plan_type || "PRO" });
         setRole("LIBRARY");
-        fetchSeats(data.id);
+        loadDashboardData(data.id);
       }
     }
     setAuthLoading(false);
   };
 
-  // UNIFIED LOGIN HANDLER (ADMIN + LIBRARY)
   const handleUnifiedLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError("");
@@ -191,7 +270,6 @@ export default function SeatMitraApp() {
     const cleanId = loginId.trim();
     const cleanPass = password.trim();
 
-    // 1. Check if Admin Credentials
     if (cleanId === ADMIN_LOGIN_ID && cleanPass === ADMIN_PASSWORD) {
       localStorage.setItem("seatmitra_role", "ADMIN");
       setRole("ADMIN");
@@ -200,7 +278,6 @@ export default function SeatMitraApp() {
       return;
     }
 
-    // 2. Otherwise check Library Credentials
     const { data, error } = await supabase
       .from("libraries")
       .select("*")
@@ -237,11 +314,10 @@ export default function SeatMitraApp() {
     localStorage.setItem("seatmitra_lib_id", String(data.id));
     setCurrentLibrary(normalizedLib);
     setRole("LIBRARY");
-    fetchSeats(data.id);
+    loadDashboardData(data.id);
     setAuthLoading(false);
   };
 
-  // SELF-REGISTRATION HANDLER FOR NEW LIBRARIES
   const handleSelfRegister = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthError("");
@@ -275,7 +351,6 @@ export default function SeatMitraApp() {
       return;
     }
 
-    // Generate seats automatically
     const seatRows = Array.from({ length: seatCount }, (_, i) => ({
       library_id: libData.id,
       seat_number: i + 1,
@@ -286,7 +361,7 @@ export default function SeatMitraApp() {
     localStorage.setItem("seatmitra_lib_id", String(libData.id));
     setCurrentLibrary({ ...libData, plan_type: "PRO" });
     setRole("LIBRARY");
-    fetchSeats(libData.id);
+    loadDashboardData(libData.id);
     setRegSubmitting(false);
   };
 
@@ -301,18 +376,114 @@ export default function SeatMitraApp() {
     setPassword("");
   };
 
-  const fetchSeats = async (libId: number) => {
+  const loadDashboardData = async (libId: number) => {
     setLoading(true);
-    const { data, error } = await supabase
-      .from("seats")
-      .select("*")
-      .eq("library_id", libId)
-      .order("seat_number", { ascending: true });
-    if (!error && data) setSeats(data);
+    const [seatRes, reqRes, expRes] = await Promise.all([
+      supabase.from("seats").select("*").eq("library_id", libId).order("seat_number", { ascending: true }),
+      supabase.from("admission_requests").select("*").eq("library_id", libId).eq("status", "PENDING").order("id", { ascending: false }),
+      supabase.from("expenses").select("*").eq("library_id", libId).order("id", { ascending: false }),
+    ]);
+    if (seatRes.data) setSeats(seatRes.data);
+    if (reqRes.data) setRequests(reqRes.data);
+    if (expRes.data) setExpenses(expRes.data);
     setLoading(false);
   };
 
-  // SELF-SERVICE PLAN ACTIVATION BY LIBRARY OWNER
+  // Approve Admission Request & Assign Seat
+  const openApproveModal = (req: AdmissionRequest) => {
+    setApprovingReq(req);
+    setApproveFee(req.preferred_shift === "FULL_DAY" ? "1400" : "800");
+    setApproveTiming(
+      req.preferred_shift === "FULL_DAY"
+        ? "7:00 AM - 10:00 PM"
+        : req.preferred_shift === "MORNING"
+        ? "7:00 AM - 3:00 PM"
+        : "3:00 PM - 10:00 PM"
+    );
+    const firstAvailable = seats.find((s) => {
+      if (req.preferred_shift === "FULL_DAY") return !s.is_full_day && !s.morning_student && !s.evening_student;
+      if (req.preferred_shift === "MORNING") return !s.is_full_day && !s.morning_student;
+      return !s.is_full_day && !s.evening_student;
+    });
+    setApproveSeatId(firstAvailable ? firstAvailable.id : 0);
+  };
+
+  const handleApproveAdmission = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!approvingReq || !currentLibrary || !approveSeatId) return;
+
+    const nextDue = new Date(approvingReq.joining_date || new Date());
+    nextDue.setDate(nextDue.getDate() + 30);
+    const dueStr = nextDue.toISOString().split("T")[0];
+
+    let updateData: Partial<Seat> = {};
+    if (approvingReq.preferred_shift === "FULL_DAY") {
+      updateData = {
+        is_full_day: true,
+        full_day_timing: approveTiming,
+        morning_student: approvingReq.student_name,
+        morning_phone: approvingReq.student_phone,
+        morning_due: dueStr,
+        morning_fee: Number(approveFee),
+        evening_student: approvingReq.student_name,
+        evening_phone: approvingReq.student_phone,
+        evening_due: dueStr,
+        evening_fee: Number(approveFee),
+      };
+    } else if (approvingReq.preferred_shift === "MORNING") {
+      updateData = {
+        is_full_day: false,
+        morning_timing: approveTiming,
+        morning_student: approvingReq.student_name,
+        morning_phone: approvingReq.student_phone,
+        morning_due: dueStr,
+        morning_fee: Number(approveFee),
+      };
+    } else {
+      updateData = {
+        is_full_day: false,
+        evening_timing: approveTiming,
+        evening_student: approvingReq.student_name,
+        evening_phone: approvingReq.student_phone,
+        evening_due: dueStr,
+        evening_fee: Number(approveFee),
+      };
+    }
+
+    await supabase.from("seats").update(updateData).eq("id", approveSeatId);
+    await supabase.from("admission_requests").update({ status: "APPROVED" }).eq("id", approvingReq.id);
+
+    setApprovingReq(null);
+    loadDashboardData(currentLibrary.id);
+  };
+
+  const handleRejectAdmission = async (reqId: number) => {
+    if (!currentLibrary) return;
+    await supabase.from("admission_requests").delete().eq("id", reqId);
+    loadDashboardData(currentLibrary.id);
+  };
+
+  // Expenses handlers
+  const handleAddExpense = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!currentLibrary || !expTitle || !expAmount) return;
+    await supabase.from("expenses").insert({
+      library_id: currentLibrary.id,
+      title: expTitle.trim(),
+      amount: Number(expAmount),
+    });
+    setExpTitle("");
+    setExpAmount("");
+    loadDashboardData(currentLibrary.id);
+  };
+
+  const handleDeleteExpense = async (id: number) => {
+    if (!currentLibrary) return;
+    await supabase.from("expenses").delete().eq("id", id);
+    loadDashboardData(currentLibrary.id);
+  };
+
+  // SELF-SERVICE PLAN ACTIVATION
   const handleSelfActivatePlan = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!currentLibrary) return;
@@ -343,7 +514,7 @@ export default function SeatMitraApp() {
       setCurrentLibrary({ ...data, plan_type: data.plan_type || "PRO" });
       setShowPlanModal(false);
       setUtrNumber("");
-      alert(`Congratulations! SeatMitra ${chosenPlan} (${chosenCycle}) is now active till ${newExpiry}.`);
+      alert(`SeatMitra ${chosenPlan} (${chosenCycle}) activated till ${newExpiry}!`);
     }
   };
 
@@ -386,8 +557,7 @@ export default function SeatMitraApp() {
     await supabase.from("libraries").delete().eq("id", lib.id);
     fetchAllLibraries();
   };
-
-  // HELPER FUNCTIONS
+    // HELPER FUNCTIONS
   const getDaysDiff = (dateStr: string | null) => {
     if (!dateStr) return null;
     const today = new Date();
@@ -467,7 +637,7 @@ export default function SeatMitraApp() {
 
     await supabase.from("seats").update(updateData).eq("id", selectedSeat.id);
     setSelectedSeat(null);
-    fetchSeats(currentLibrary.id);
+    loadDashboardData(currentLibrary.id);
   };
 
   const handleRenew = async (seat: Seat, shift: "MORNING" | "EVENING" | "FULL_DAY") => {
@@ -487,7 +657,7 @@ export default function SeatMitraApp() {
 
     await supabase.from("seats").update(updateData).eq("id", seat.id);
     setSelectedSeat(null);
-    fetchSeats(currentLibrary.id);
+    loadDashboardData(currentLibrary.id);
   };
 
   const handleVacate = async (seat: Seat, shift: "MORNING" | "EVENING" | "FULL_DAY") => {
@@ -522,7 +692,7 @@ export default function SeatMitraApp() {
 
     await supabase.from("seats").update(updateData).eq("id", seat.id);
     setSelectedSeat(null);
-    fetchSeats(currentLibrary.id);
+    loadDashboardData(currentLibrary.id);
   };
 
   const openDigitalReceipt = (seat: Seat, shift: "MORNING" | "EVENING" | "FULL_DAY") => {
@@ -557,6 +727,111 @@ export default function SeatMitraApp() {
 
     setSelectedSeat(null);
     setActiveReceipt(rData);
+  };
+
+  // Share Receipt as PNG Image
+  const shareReceiptImage = async (r: ReceiptData) => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 720;
+    canvas.height = 920;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    // White card background
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, 720, 920);
+
+    // Outer border
+    ctx.strokeStyle = "#1e293b";
+    ctx.lineWidth = 6;
+    ctx.strokeRect(24, 24, 672, 872);
+
+    // Blue Header
+    ctx.fillStyle = "#1d4ed8";
+    ctx.fillRect(24, 24, 672, 140);
+
+    ctx.fillStyle = "#ffffff";
+    ctx.font = "bold 34px sans-serif";
+    ctx.fillText(r.libraryName.toUpperCase(), 52, 86);
+    ctx.font = "20px sans-serif";
+    ctx.fillStyle = "#dbeafe";
+    ctx.fillText(r.location, 52, 126);
+
+    // PAID Badge
+    ctx.strokeStyle = "#10b981";
+    ctx.lineWidth = 4;
+    ctx.strokeRect(520, 190, 140, 46);
+    ctx.fillStyle = "#059669";
+    ctx.font = "bold 24px sans-serif";
+    ctx.fillText("PAID ✓", 546, 222);
+
+    // Rows
+    let y = 280;
+    const items = [
+      ["Receipt No:", r.receiptNo],
+      ["Issued Date:", r.issuedOn],
+      ["Student Name:", r.studentName],
+      ["Mobile No:", r.studentPhone],
+      ["Seat & Locker:", `Seat ${r.seatNumber}${r.lockerNo ? ` (Locker ${r.lockerNo})` : ""}`],
+      ["Shift:", r.shiftLabel],
+      ["Timing:", r.timing],
+      ["Valid Till:", r.nextDueDate],
+    ];
+
+    items.forEach(([label, val]) => {
+      ctx.fillStyle = "#64748b";
+      ctx.font = "22px sans-serif";
+      ctx.fillText(label, 52, y);
+
+      ctx.fillStyle = "#0f172a";
+      ctx.font = "bold 23px sans-serif";
+      ctx.fillText(String(val), 270, y);
+      y += 56;
+    });
+
+    // Divider
+    ctx.strokeStyle = "#cbd5e1";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(52, y);
+    ctx.lineTo(668, y);
+    ctx.stroke();
+
+    y += 60;
+    ctx.fillStyle = "#0f172a";
+    ctx.font = "bold 28px sans-serif";
+    ctx.fillText("Total Fee Paid:", 52, y);
+    ctx.fillStyle = "#059669";
+    ctx.font = "bold 36px sans-serif";
+    ctx.fillText(`₹${r.amount}`, 490, y);
+
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "18px sans-serif";
+    ctx.fillText("Generated via SeatMitra • Smart Library Management", 135, 860);
+
+    canvas.toBlob(async (blob) => {
+      if (!blob) return;
+      const fileName = `Receipt-Seat${r.seatNumber}-${r.studentName.replace(/\s+/g, "_")}.png`;
+      const file = new File([blob], fileName, { type: "image/png" });
+
+      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+        try {
+          await navigator.share({
+            files: [file],
+            title: `${r.libraryName} Fee Receipt`,
+            text: `Fee Receipt for ${r.studentName} (Seat ${r.seatNumber})`,
+          });
+          return;
+        } catch {
+          // Fallback to download
+        }
+      }
+
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = fileName;
+      link.click();
+    }, "image/png");
   };
 
   const shareOrDownloadPDF = async (r: ReceiptData) => {
@@ -660,6 +935,97 @@ export default function SeatMitraApp() {
   };
 
   // =========================================================================
+  // VIEW 0: PUBLIC STUDENT ADMISSION FORM (?join=library_code)
+  // =========================================================================
+  if (joinLibCode) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4 bg-slate-100 text-slate-900">
+        <div className="bg-white p-6 md:p-8 rounded-2xl shadow-lg max-w-md w-full border border-slate-200">
+          {!joinLibraryInfo ? (
+            <p className="text-center text-sm text-slate-600">Loading library admission form...</p>
+          ) : pubSubmitted ? (
+            <div className="text-center py-6">
+              <CheckCircle className="w-14 h-14 text-emerald-600 mx-auto mb-3" />
+              <h2 className="text-xl font-extrabold text-slate-900">Form Submitted!</h2>
+              <p className="text-sm text-slate-600 mt-2">
+                Thank you, <b>{pubName}</b>. Your details have been sent to <b>{joinLibraryInfo.library_name}</b>. Please show this screen at the reception desk to get your seat number.
+              </p>
+            </div>
+          ) : (
+            <>
+              <div className="text-center border-b border-slate-200 pb-4 mb-5">
+                <span className="bg-blue-100 text-blue-800 text-[10px] font-bold px-2.5 py-0.5 rounded-full uppercase">
+                  Student Admission Form
+                </span>
+                <h1 className="text-xl font-extrabold text-slate-900 mt-2">{joinLibraryInfo.library_name}</h1>
+                <p className="text-xs text-slate-500">{joinLibraryInfo.location}</p>
+              </div>
+
+              <form onSubmit={handlePublicFormSubmit} className="space-y-4">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Enter your full name"
+                    value={pubName}
+                    onChange={(e) => setPubName(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">WhatsApp Mobile Number</label>
+                  <input
+                    type="tel"
+                    required
+                    placeholder="10-digit WhatsApp number"
+                    value={pubPhone}
+                    onChange={(e) => setPubPhone(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Preferred Shift</label>
+                  <select
+                    value={pubShift}
+                    onChange={(e) => setPubShift(e.target.value as typeof pubShift)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
+                  >
+                    <option value="MORNING">Morning Shift</option>
+                    <option value="EVENING">Evening Shift</option>
+                    <option value="FULL_DAY">Full Day</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Joining Date</label>
+                  <input
+                    type="date"
+                    required
+                    value={pubJoinDate}
+                    onChange={(e) => setPubJoinDate(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  className="w-full bg-blue-700 hover:bg-blue-800 text-white font-bold py-3 rounded-xl text-sm shadow-sm"
+                >
+                  Submit Admission Form
+                </button>
+              </form>
+              <p className="text-center text-[10px] text-slate-400 mt-4">Powered by SeatMitra</p>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
   // VIEW 1: LOADING
   // =========================================================================
   if (authLoading) {
@@ -673,7 +1039,6 @@ export default function SeatMitraApp() {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center p-4 bg-slate-100 text-slate-900">
         <div className="bg-white p-6 md:p-8 rounded-2xl shadow-lg max-w-md w-full border border-slate-200">
-          {/* Logo & Title */}
           <div className="flex flex-col items-center text-center mb-5">
             <div className="bg-blue-50 p-3 rounded-2xl mb-2.5">
               <svg viewBox="0 0 512 512" className="w-12 h-12">
@@ -688,7 +1053,6 @@ export default function SeatMitraApp() {
             <p className="text-xs text-slate-600 mt-0.5">Smart Self-Study Library Management</p>
           </div>
 
-          {/* Login vs Register Switch Tabs */}
           <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-5">
             <button
               type="button"
@@ -854,7 +1218,7 @@ export default function SeatMitraApp() {
   }
 
   // =========================================================================
-  // VIEW 3: FULL-SCREEN FOUNDER ADMIN DASHBOARD (WHEN ADMIN LOGS IN)
+  // VIEW 3: FOUNDER ADMIN DASHBOARD
   // =========================================================================
   if (role === "ADMIN") {
     const filteredLibs = allLibraries.filter(
@@ -887,7 +1251,6 @@ export default function SeatMitraApp() {
           </button>
         </header>
 
-        {/* Admin Stats */}
         <div className="grid grid-cols-3 gap-3 mb-6">
           <div className="bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
             <p className="text-xs text-slate-500 font-medium">Total Libraries</p>
@@ -903,7 +1266,6 @@ export default function SeatMitraApp() {
           </div>
         </div>
 
-        {/* Search Libraries */}
         <div className="relative mb-4">
           <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
           <input
@@ -915,7 +1277,6 @@ export default function SeatMitraApp() {
           />
         </div>
 
-        {/* Client Libraries List */}
         <div className="space-y-3">
           {filteredLibs.map((lib) => (
             <div key={lib.id} className="bg-white border border-slate-200 rounded-2xl p-4 shadow-sm flex flex-col gap-3">
@@ -945,7 +1306,15 @@ export default function SeatMitraApp() {
               </div>
 
               <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
-                <button onClick={() => {localStorage.setItem("seatmitra_admin_preview", "true");setCurrentLibrary({ ...lib, plan_type: lib.plan_type || "PRO" });setRole("LIBRARY");fetchSeats(lib.id);}} className="bg-slate-900 text-white text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
+                <button
+                  onClick={() => {
+                    localStorage.setItem("seatmitra_admin_preview", "true");
+                    setCurrentLibrary({ ...lib, plan_type: lib.plan_type || "PRO" });
+                    setRole("LIBRARY");
+                    loadDashboardData(lib.id);
+                  }}
+                  className="bg-slate-900 text-white text-xs px-3 py-1.5 rounded-lg font-semibold"
+                >
                   View Live Dashboard
                 </button>
                 <button onClick={() => togglePlan(lib)} className="bg-blue-100 text-blue-800 text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
@@ -954,7 +1323,7 @@ export default function SeatMitraApp() {
                 <button onClick={() => resetDeviceLock(lib.id)} className="bg-amber-100 text-amber-800 text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
                   <KeyRound className="w-3.5 h-3.5" /> Reset Device Lock
                 </button>
-                <button onClick={() => extendTrial(lib)} className="bg-emerald-100 text-emerald-800 text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
+                                <button onClick={() => extendTrial(lib)} className="bg-emerald-100 text-emerald-800 text-xs px-3 py-1.5 rounded-lg font-semibold flex items-center gap-1">
                   <RefreshCw className="w-3.5 h-3.5" /> +30 Days Validity
                 </button>
                 <button onClick={() => toggleActiveStatus(lib)} className="bg-slate-200 text-slate-800 text-xs px-3 py-1.5 rounded-lg font-semibold">
@@ -972,7 +1341,7 @@ export default function SeatMitraApp() {
   }
 
   // =========================================================================
-  // VIEW 4: LIBRARY DASHBOARD (WITH SELF-SERVICE PLAN UPGRADE)
+  // VIEW 4: LIBRARY DASHBOARD
   // =========================================================================
   if (!currentLibrary) return null;
 
@@ -990,6 +1359,14 @@ export default function SeatMitraApp() {
     if (s.evening_student) seatSum += s.evening_fee || 0;
     return sum + seatSum;
   }, 0);
+
+  const totalExpenses = expenses.reduce((sum, item) => sum + (item.amount || 0), 0);
+  const netProfit = monthlyExpectedCollection - totalExpenses;
+
+  const admissionLink =
+    typeof window !== "undefined"
+      ? window.location.origin + "/?join=" + encodeURIComponent(currentLibrary.login_id)
+      : "";
 
   const urgentList: { seat: Seat; shift: string; name: string; phone: string; fee: number; days: number }[] = [];
   seats.forEach((s) => {
@@ -1054,9 +1431,9 @@ export default function SeatMitraApp() {
   });
 
   return (
-    <div className="max-w-6xl mx-auto p-4 pb-20 text-slate-900">
+    <div className="max-w-6xl mx-auto p-4 pb-24 text-slate-900">
       {/* Branded Header */}
-      <header className="bg-gradient-to-r from-blue-700 to-blue-600 text-white p-4 rounded-2xl shadow-md mb-6 flex flex-wrap justify-between items-center gap-3">
+      <header className="bg-gradient-to-r from-blue-700 to-blue-600 text-white p-4 rounded-2xl shadow-md mb-5 flex flex-wrap justify-between items-center gap-3">
         <div className="flex items-center gap-3">
           <div className="bg-white p-1.5 rounded-xl shadow-sm shrink-0">
             <svg viewBox="0 0 512 512" className="w-9 h-9">
@@ -1080,16 +1457,7 @@ export default function SeatMitraApp() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={() => {
-              setChosenPlan(currentLibrary.plan_type);
-              setShowPlanModal(true);
-            }}
-            className="bg-amber-400 hover:bg-amber-300 text-slate-900 px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow-sm"
-          >
-            <Sparkles className="w-3.5 h-3.5" /> Plans & Activate
-          </button>
+        <div className="flex flex-wrap items-center gap-2">
           {typeof window !== "undefined" && localStorage.getItem("seatmitra_admin_preview") === "true" && (
             <button
               onClick={() => {
@@ -1104,6 +1472,21 @@ export default function SeatMitraApp() {
             </button>
           )}
           <button
+            onClick={() => setShowQrModal(true)}
+            className="bg-white text-blue-800 hover:bg-blue-50 px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow-sm"
+          >
+            <QrCode className="w-3.5 h-3.5" /> Admission QR
+          </button>
+          <button
+            onClick={() => {
+              setChosenPlan(currentLibrary.plan_type);
+              setShowPlanModal(true);
+            }}
+            className="bg-amber-400 hover:bg-amber-300 text-slate-900 px-3 py-1.5 rounded-xl text-xs font-extrabold flex items-center gap-1 shadow-sm"
+          >
+            <Sparkles className="w-3.5 h-3.5" /> Plans
+          </button>
+          <button
             onClick={handleLogout}
             className="bg-blue-800/80 hover:bg-blue-900 border border-blue-400/30 px-3 py-1.5 rounded-xl text-xs font-semibold flex items-center gap-1 text-white"
           >
@@ -1112,7 +1495,6 @@ export default function SeatMitraApp() {
         </div>
       </header>
 
-      {/* Expiry Banner if Trial/Plan Ended */}
       {isExpired ? (
         <div className="bg-white p-6 rounded-2xl shadow-lg max-w-md mx-auto text-center border border-rose-200 my-10">
           <Lock className="w-12 h-12 text-rose-600 mx-auto mb-3" />
@@ -1129,148 +1511,190 @@ export default function SeatMitraApp() {
         </div>
       ) : (
         <>
+          {/* New Admission Requests Banner */}
+          {requests.length > 0 && (
+            <div className="bg-amber-50 border-2 border-amber-400 rounded-2xl p-4 mb-5 shadow-sm">
+              <h2 className="text-sm font-extrabold text-amber-900 flex items-center gap-1.5 mb-2.5">
+                <Bell className="w-4 h-4 text-amber-600" />
+                New Student Admission Requests ({requests.length}) — Filled via QR / Link
+              </h2>
+              <div className="space-y-2">
+                {requests.map((req) => (
+                  <div key={req.id} className="bg-white p-3 rounded-xl border border-amber-200 flex flex-wrap justify-between items-center gap-2">
+                    <div>
+                      <p className="text-sm font-bold text-slate-900">
+                        {req.student_name} <span className="text-xs font-normal text-slate-600">({req.student_phone})</span>
+                      </p>
+                      <p className="text-xs text-blue-700 font-semibold">
+                        Requested: {req.preferred_shift} • Joining: {req.joining_date}
+                      </p>
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        onClick={() => openApproveModal(req)}
+                        className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold px-3 py-1.5 rounded-lg"
+                      >
+                        Approve & Assign Seat
+                      </button>
+                      <button
+                        onClick={() => handleRejectAdmission(req.id)}
+                        className="bg-rose-100 text-rose-700 text-xs font-semibold px-2.5 py-1.5 rounded-lg"
+                      >
+                        Dismiss
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* Summary Cards */}
           <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">
             <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
-              <p className="text-[11px] text-slate-500 font-medium">Total Capacity</p>
-              <p className="text-xl font-bold text-slate-900">{seats.length}</p>
-            </div>
-            <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
               <p className="text-[11px] text-slate-500 font-medium">Morning Available</p>
-              <p className="text-xl font-bold text-emerald-600">{morningFree}</p>
+              <p className="text-xl font-bold text-emerald-600">{morningFree} / {seats.length}</p>
             </div>
             <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
               <p className="text-[11px] text-slate-500 font-medium">Evening Available</p>
-              <p className="text-xl font-bold text-emerald-600">{eveningFree}</p>
+              <p className="text-xl font-bold text-emerald-600">{eveningFree} / {seats.length}</p>
             </div>
             <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
               <p className="text-[11px] text-slate-500 font-medium">Fees Due / Expiring</p>
               <p className="text-xl font-bold text-rose-600">{urgentList.length}</p>
             </div>
-            <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200 col-span-2 md:col-span-1">
+            <div className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200">
               <p className="text-[11px] text-slate-500 font-medium">Monthly Revenue</p>
               {isProPlan ? (
                 <p className="text-xl font-bold text-blue-700 flex items-center">
                   <IndianRupee className="w-4 h-4" />{monthlyExpectedCollection.toLocaleString("en-IN")}
                 </p>
               ) : (
-                <button
-                  onClick={() => setShowPlanModal(true)}
-                  className="text-xs font-bold text-amber-700 mt-1 flex items-center gap-1 underline"
-                >
-                  <Lock className="w-3.5 h-3.5" /> Unlock PRO
+                <button onClick={() => setShowPlanModal(true)} className="text-xs font-bold text-amber-700 mt-1 underline">
+                  Unlock PRO
                 </button>
+              )}
+            </div>
+            <div
+              onClick={() => setMobileTab("EXPENSES")}
+              className="bg-white p-3.5 rounded-xl shadow-sm border border-slate-200 col-span-2 md:col-span-1 cursor-pointer hover:border-blue-400"
+            >
+              <p className="text-[11px] text-slate-500 font-medium">Net Profit (Rev - Exp)</p>
+              {isProPlan ? (
+                <p className={`text-xl font-bold flex items-center ${netProfit >= 0 ? "text-emerald-700" : "text-rose-600"}`}>
+                  <IndianRupee className="w-4 h-4" />{netProfit.toLocaleString("en-IN")}
+                </p>
+              ) : (
+                <p className="text-xs font-bold text-slate-500 mt-1 flex items-center gap-1">
+                  <Lock className="w-3.5 h-3.5" /> PRO Feature
+                </p>
               )}
             </div>
           </div>
 
-          {/* Search & Filter Row */}
-          <div className="flex flex-col md:flex-row justify-between gap-3 mb-4">
-            <div className="flex flex-wrap gap-2">
-              {[
-                { id: "ALL", label: "All Seats" },
-                { id: "MORNING", label: "Morning Available" },
-                { id: "EVENING", label: "Evening Available" },
-                { id: "FULL_DAY", label: "Full Day Occupied" },
-              ].map((tab) => (
-                <button
-                  key={tab.id}
-                  onClick={() => setFilter(tab.id as typeof filter)}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
-                    filter === tab.id ? "bg-blue-700 text-white" : "bg-white text-slate-700 border border-slate-300"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
+          {/* SECTION 1: SEATS VIEW */}
+          <div className={mobileTab === "SEATS" ? "block" : "hidden md:block"}>
+            <div className="flex flex-col md:flex-row justify-between gap-3 mb-4">
+              <div className="flex flex-wrap gap-2">
+                {[
+                  { id: "ALL", label: "All Seats" },
+                  { id: "MORNING", label: "Morning Free" },
+                  { id: "EVENING", label: "Evening Free" },
+                  { id: "FULL_DAY", label: "Full Day" },
+                ].map((tab) => (
+                  <button
+                    key={tab.id}
+                    onClick={() => setFilter(tab.id as typeof filter)}
+                    className={`px-3 py-1.5 rounded-lg text-xs font-medium transition ${
+                      filter === tab.id ? "bg-blue-700 text-white" : "bg-white text-slate-700 border border-slate-300"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              <div className="relative w-full md:w-64">
+                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                <input
+                  type="text"
+                  placeholder="Search name, phone, seat, locker..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full pl-9 pr-3 py-1.5 bg-white text-slate-900 border border-slate-300 rounded-lg text-xs"
+                />
+              </div>
             </div>
 
-            <div className="relative w-full md:w-64">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
-              <input
-                type="text"
-                placeholder="Search name, phone, seat, locker..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="w-full pl-9 pr-3 py-1.5 bg-white text-slate-900 border border-slate-300 rounded-lg text-xs"
-              />
+            <div className="flex flex-wrap gap-4 text-xs mb-4 bg-white p-3 rounded-xl border border-slate-200 text-slate-700">
+              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-emerald-400"></span> Available</span>
+              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-blue-500"></span> Occupied</span>
+              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-amber-400"></span> Due in 3 Days</span>
+              <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-rose-500"></span> Overdue</span>
             </div>
-          </div>
 
-          {/* Color Legend */}
-                    {/* Color Legend */}
-          <div className="flex flex-wrap gap-4 text-xs mb-4 bg-white p-3 rounded-xl border border-slate-200 text-slate-700">
-            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-emerald-400"></span> Available</span>
-            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-blue-500"></span> Occupied</span>
-            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-amber-400"></span> Due in 3 Days</span>
-            <span className="flex items-center gap-1.5"><span className="w-3 h-3 rounded-full bg-rose-500"></span> Overdue</span>
-          </div>
+            {loading ? (
+              <p className="text-center py-10 text-slate-500">Loading seat map...</p>
+            ) : (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-3 mb-8">
+                {filteredSeats.map((seat) => (
+                  <div
+                    key={seat.id}
+                    onClick={() => openSeatModal(seat)}
+                    className="bg-white rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition cursor-pointer overflow-hidden"
+                  >
+                    <div className="bg-slate-800 text-white text-xs font-bold py-1 px-2 flex justify-between items-center">
+                      <span>SEAT {seat.seat_number.toString().padStart(2, "0")}</span>
+                      {seat.locker_no && (
+                        <span className="bg-amber-400 text-slate-900 text-[9px] px-1.5 rounded font-extrabold">
+                          L-{seat.locker_no}
+                        </span>
+                      )}
+                    </div>
 
-          {/* Live Seat Grid */}
-          {loading ? (
-            <p className="text-center py-10 text-slate-500">Loading seat map...</p>
-          ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 gap-3 mb-8">
-              {filteredSeats.map((seat) => (
-                <div
-                  key={seat.id}
-                  onClick={() => openSeatModal(seat)}
-                  className="bg-white rounded-xl border border-slate-200 shadow-sm hover:shadow-md transition cursor-pointer overflow-hidden"
-                >
-                  <div className="bg-slate-800 text-white text-xs font-bold py-1 px-2 flex justify-between items-center">
-                    <span>SEAT {seat.seat_number.toString().padStart(2, "0")}</span>
-                    {seat.locker_no && (
-                      <span className="bg-amber-400 text-slate-900 text-[9px] px-1.5 rounded font-extrabold">
-                        L-{seat.locker_no}
-                      </span>
+                    {seat.is_full_day ? (
+                      <div className={`p-3 text-center border-t ${getStatusColor(seat.morning_student, seat.morning_due)}`}>
+                        <p className="text-[10px] font-bold uppercase tracking-wider">FULL DAY</p>
+                        <p className="text-[9px] opacity-80 truncate">{seat.full_day_timing || "7:00 AM - 10:00 PM"}</p>
+                        <p className="text-xs font-bold truncate mt-1">{seat.morning_student}</p>
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-slate-200">
+                        <div className={`p-2 ${getStatusColor(seat.morning_student, seat.morning_due)}`}>
+                          <div className="flex justify-between text-[9px] font-bold gap-1">
+                            <span className="truncate">{seat.morning_timing || "7am–3pm"}</span>
+                            <span>{seat.morning_student ? "Booked" : "Free"}</span>
+                          </div>
+                          <p className="text-xs font-semibold truncate mt-0.5">
+                            {seat.morning_student || "+ Assign"}
+                          </p>
+                        </div>
+                        <div className={`p-2 ${getStatusColor(seat.evening_student, seat.evening_due)}`}>
+                          <div className="flex justify-between text-[9px] font-bold gap-1">
+                            <span className="truncate">{seat.evening_timing || "3pm–10pm"}</span>
+                            <span>{seat.evening_student ? "Booked" : "Free"}</span>
+                          </div>
+                          <p className="text-xs font-semibold truncate mt-0.5">
+                            {seat.evening_student || "+ Assign"}
+                          </p>
+                        </div>
+                      </div>
                     )}
                   </div>
+                ))}
+              </div>
+            )}
+          </div>
 
-                  {seat.is_full_day ? (
-                    <div className={`p-3 text-center border-t ${getStatusColor(seat.morning_student, seat.morning_due)}`}>
-                      <p className="text-[10px] font-bold uppercase tracking-wider">FULL DAY</p>
-                      <p className="text-[9px] opacity-80 truncate">{seat.full_day_timing || "7:00 AM - 10:00 PM"}</p>
-                      <p className="text-xs font-bold truncate mt-1">{seat.morning_student}</p>
-                    </div>
-                  ) : (
-                    <div className="divide-y divide-slate-200">
-                      <div className={`p-2 ${getStatusColor(seat.morning_student, seat.morning_due)}`}>
-                        <div className="flex justify-between text-[9px] font-bold gap-1">
-                          <span className="truncate">{seat.morning_timing || "7am–3pm"}</span>
-                          <span>{seat.morning_student ? "Booked" : "Free"}</span>
-                        </div>
-                        <p className="text-xs font-semibold truncate mt-0.5">
-                          {seat.morning_student || "+ Assign"}
-                        </p>
-                      </div>
-                      <div className={`p-2 ${getStatusColor(seat.evening_student, seat.evening_due)}`}>
-                        <div className="flex justify-between text-[9px] font-bold gap-1">
-                          <span className="truncate">{seat.evening_timing || "3pm–10pm"}</span>
-                          <span>{seat.evening_student ? "Booked" : "Free"}</span>
-                        </div>
-                        <p className="text-xs font-semibold truncate mt-0.5">
-                          {seat.evening_student || "+ Assign"}
-                        </p>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Urgent Fee Reminders Section */}
-          <div className="bg-white rounded-2xl border border-slate-200 shadow-sm p-4">
+          {/* SECTION 2: DUE FEES & WHATSAPP REMINDERS */}
+          <div className={`${mobileTab === "DUES" ? "block" : "hidden md:block"} bg-white rounded-2xl border border-slate-200 shadow-sm p-4 mb-6`}>
             <div className="flex justify-between items-center mb-3">
               <h2 className="text-base md:text-lg font-bold text-slate-900 flex items-center gap-2">
                 <AlertCircle className="w-5 h-5 text-rose-600" />
                 Pending & Upcoming Fee Renewals (Due Within 3 Days)
               </h2>
               {!isProPlan && (
-                <button
-                  onClick={() => setShowPlanModal(true)}
-                  className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2.5 py-1 rounded-full underline"
-                >
+                <button onClick={() => setShowPlanModal(true)} className="bg-amber-100 text-amber-800 text-[10px] font-bold px-2.5 py-1 rounded-full underline">
                   Upgrade to PRO
                 </button>
               )}
@@ -1308,10 +1732,7 @@ export default function SeatMitraApp() {
                         </a>
                       </div>
                     ) : (
-                      <button
-                        onClick={() => setShowPlanModal(true)}
-                        className="bg-amber-100 text-amber-800 text-xs font-bold px-3 py-2 rounded-lg flex items-center gap-1"
-                      >
+                      <button onClick={() => setShowPlanModal(true)} className="bg-amber-100 text-amber-800 text-xs font-bold px-3 py-2 rounded-lg flex items-center gap-1">
                         <Lock className="w-3.5 h-3.5" /> Unlock in PRO
                       </button>
                     )}
@@ -1320,25 +1741,219 @@ export default function SeatMitraApp() {
               </div>
             )}
           </div>
+
+          {/* SECTION 3: EXPENSE & NET PROFIT TRACKER */}
+          <div className={`${mobileTab === "EXPENSES" ? "block" : "hidden md:block"} bg-white rounded-2xl border border-slate-200 shadow-sm p-4`}>
+            <div className="flex flex-wrap justify-between items-center gap-2 mb-4">
+              <h2 className="text-base md:text-lg font-bold text-slate-900 flex items-center gap-2">
+                <Wallet className="w-5 h-5 text-blue-700" />
+                Library Expenses & Net Profit Tracker
+              </h2>
+              <div className="text-xs font-bold bg-slate-100 px-3 py-1.5 rounded-lg">
+                Total Expenses: <span className="text-rose-600">₹{totalExpenses.toLocaleString("en-IN")}</span> • Net Profit:{" "}
+                <span className={netProfit >= 0 ? "text-emerald-700" : "text-rose-600"}>
+                  ₹{netProfit.toLocaleString("en-IN")}
+                </span>
+              </div>
+            </div>
+
+            <form onSubmit={handleAddExpense} className="grid grid-cols-1 sm:grid-cols-3 gap-2 mb-4">
+              <input
+                type="text"
+                required
+                placeholder="Expense title (e.g. Electricity Bill, Rent, Staff)"
+                value={expTitle}
+                onChange={(e) => setExpTitle(e.target.value)}
+                className="border border-slate-300 rounded-xl p-2.5 text-xs text-slate-900 bg-white"
+              />
+              <input
+                type="number"
+                required
+                placeholder="Amount (₹)"
+                value={expAmount}
+                onChange={(e) => setExpAmount(e.target.value)}
+                className="border border-slate-300 rounded-xl p-2.5 text-xs text-slate-900 bg-white"
+              />
+              <button type="submit" className="bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold py-2.5 rounded-xl">
+                + Add Expense
+              </button>
+            </form>
+
+            {expenses.length === 0 ? (
+              <p className="text-xs text-slate-500">No expenses added yet. Add rent, electricity, or staff salary to calculate net profit.</p>
+            ) : (
+              <div className="divide-y divide-slate-100">
+                {expenses.map((exp) => (
+                  <div key={exp.id} className="py-2.5 flex justify-between items-center text-xs">
+                    <div>
+                      <span className="font-bold text-slate-800">{exp.title}</span>
+                      <span className="text-slate-400 ml-2">({exp.expense_date})</span>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="font-bold text-rose-600">-₹{exp.amount}</span>
+                      <button onClick={() => handleDeleteExpense(exp.id)} className="text-slate-400 hover:text-rose-600">
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </>
       )}
 
-      <footer className="text-center text-xs text-slate-500 mt-8">
-        Powered by <span className="font-bold text-slate-700">SeatMitra</span> • Support: +91 7880752411
-      </footer>
+      {/* MOBILE BOTTOM NAVIGATION BAR */}
+      {!isExpired && (
+        <nav className="md:hidden fixed bottom-0 left-0 right-0 bg-white border-t border-slate-200 px-2 py-2 flex justify-around items-center z-40 shadow-lg">
+          <button
+            onClick={() => setMobileTab("SEATS")}
+            className={`flex flex-col items-center text-[10px] font-bold px-3 py-1 rounded-xl ${
+              mobileTab === "SEATS" ? "text-blue-700 bg-blue-50" : "text-slate-500"
+            }`}
+          >
+            <LayoutGrid className="w-5 h-5 mb-0.5" />
+            Seats
+          </button>
+          <button
+            onClick={() => setMobileTab("DUES")}
+            className={`flex flex-col items-center text-[10px] font-bold px-3 py-1 rounded-xl relative ${
+              mobileTab === "DUES" ? "text-blue-700 bg-blue-50" : "text-slate-500"
+            }`}
+          >
+            <AlertCircle className="w-5 h-5 mb-0.5" />
+            Due Fees
+            {urgentList.length > 0 && (
+              <span className="absolute top-0.5 right-2 bg-rose-600 text-white text-[9px] w-4 h-4 rounded-full flex items-center justify-center">
+                {urgentList.length}
+              </span>
+            )}
+          </button>
+          <button
+            onClick={() => setMobileTab("EXPENSES")}
+            className={`flex flex-col items-center text-[10px] font-bold px-3 py-1 rounded-xl ${
+              mobileTab === "EXPENSES" ? "text-blue-700 bg-blue-50" : "text-slate-500"
+            }`}
+          >
+            <Wallet className="w-5 h-5 mb-0.5" />
+            Expenses
+          </button>
+          <button
+            onClick={() => setShowQrModal(true)}
+            className="flex flex-col items-center text-[10px] font-bold px-3 py-1 rounded-xl text-slate-500"
+          >
+            <QrCode className="w-5 h-5 mb-0.5" />
+            Desk QR
+          </button>
+        </nav>
+      )}
+
+      {/* STUDENT ADMISSION QR MODAL */}
+      {showQrModal && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+          <div className="bg-white text-slate-900 rounded-2xl max-w-sm w-full p-5 shadow-2xl text-center">
+            <div className="flex justify-between items-center border-b border-slate-200 pb-3 mb-4">
+              <h3 className="text-base font-extrabold text-slate-900">Student Self-Admission QR</h3>
+              <button onClick={() => setShowQrModal(false)} className="text-slate-600"><X className="w-5 h-5" /></button>
+            </div>
+            <p className="text-xs text-slate-600 mb-3">
+              Print this QR code for your reception desk. New students scan it to fill their admission form directly into your dashboard!
+            </p>
+            <div className="bg-white p-3 rounded-2xl border-2 border-slate-800 inline-block mb-3">
+              <img
+                src={`https://qrserver.com{encodeURIComponent(admissionLink)}`}
+                alt="Student Admission QR"
+                className="w-44 h-44 mx-auto"
+              />
+            </div>
+            <p className="text-[11px] font-mono bg-slate-100 p-2 rounded-lg break-all text-slate-700 mb-3">
+              {admissionLink}
+            </p>
+            <button
+              onClick={() => {
+                navigator.clipboard.writeText(admissionLink);
+                alert("Student Admission Form Link copied! Share it on WhatsApp.");
+              }}
+              className="w-full bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
+            >
+              <Copy className="w-4 h-4" /> Copy Admission Form Link
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* APPROVE ADMISSION REQUEST MODAL */}
+      {approvingReq && (
+        <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
+          <div className="bg-white text-slate-900 rounded-2xl max-w-md w-full p-5 shadow-2xl">
+            <div className="flex justify-between items-center border-b border-slate-200 pb-3 mb-4">
+              <h3 className="text-base font-bold">Assign Seat to {approvingReq.student_name}</h3>
+              <button onClick={() => setApprovingReq(null)}><X className="w-5 h-5" /></button>
+            </div>
+            <form onSubmit={handleApproveAdmission} className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Select Available Seat</label>
+                <select
+                  required
+                  value={approveSeatId}
+                  onChange={(e) => setApproveSeatId(Number(e.target.value))}
+                  className="w-full border border-slate-300 rounded-xl p-2.5 text-sm text-slate-900 bg-white"
+                >
+                  <option value={0}>-- Choose Seat --</option>
+                  {seats
+                    .filter((s) => {
+                      if (approvingReq.preferred_shift === "FULL_DAY") return !s.is_full_day && !s.morning_student && !s.evening_student;
+                      if (approvingReq.preferred_shift === "MORNING") return !s.is_full_day && !s.morning_student;
+                      return !s.is_full_day && !s.evening_student;
+                    })
+                    .map((s) => (
+                      <option key={s.id} value={s.id}>
+                        Seat No. {s.seat_number}
+                      </option>
+                    ))}
+                </select>
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Shift Timing</label>
+                  <input
+                    type="text"
+                    required
+                    value={approveTiming}
+                    onChange={(e) => setApproveTiming(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-xs text-slate-900 bg-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-slate-700 mb-1">Monthly Fee (₹)</label>
+                  <input
+                    type="number"
+                    required
+                    value={approveFee}
+                    onChange={(e) => setApproveFee(e.target.value)}
+                    className="w-full border border-slate-300 rounded-xl p-2 text-xs text-slate-900 bg-white"
+                  />
+                </div>
+              </div>
+              <button type="submit" className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm">
+                Confirm & Assign Seat
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
 
       {/* SELF-SERVICE PLAN & ACTIVATION MODAL */}
       {showPlanModal && (
         <div className="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-50">
           <div className="bg-white text-slate-900 rounded-2xl max-w-lg w-full p-5 shadow-2xl max-h-[90vh] overflow-y-auto">
             <div className="flex justify-between items-center border-b border-slate-200 pb-3 mb-4">
-              <h3 className="text-lg font-bold text-slate-900">Choose & Activate Your Plan</h3>
-              <button onClick={() => setShowPlanModal(false)} className="text-slate-600">
-                <X className="w-5 h-5" />
-              </button>
+              <h3 className="text-lg font-extrabold text-slate-900 flex items-center gap-1.5">
+                <Crown className="w-5 h-5 text-amber-500" /> Choose & Activate Your Plan
+              </h3>
+              <button onClick={() => setShowPlanModal(false)} className="text-slate-600"><X className="w-5 h-5" /></button>
             </div>
 
-            {/* Billing Cycle Switch */}
             <div className="grid grid-cols-2 bg-slate-100 p-1 rounded-xl mb-4">
               <button
                 type="button"
@@ -1356,7 +1971,6 @@ export default function SeatMitraApp() {
               </button>
             </div>
 
-            {/* Plan Cards */}
             <div className="grid grid-cols-2 gap-3 mb-4">
               <div
                 onClick={() => setChosenPlan("BASIC")}
@@ -1367,12 +1981,12 @@ export default function SeatMitraApp() {
                 <p className="text-xs font-extrabold text-slate-800">BASIC PLAN</p>
                 <p className="text-xl font-extrabold text-slate-900 mt-1">
                   {chosenCycle === "MONTHLY" ? "₹499" : "₹1,299"}
-                  <span className="text-xs font-normal text-slate-500">/{chosenCycle === "MONTHLY" ? "mo" : "3 mo"}</span>
+                  <span className="text-[10px] font-normal text-slate-500">/{chosenCycle === "MONTHLY" ? "mo" : "3 mo"}</span>
                 </p>
                 <ul className="text-[11px] text-slate-600 mt-2 space-y-1">
                   <li>• Live 2-Slot Seat Map</li>
+                  <li>• Student QR Form</li>
                   <li>• Custom Shift Timings</li>
-                  <li>• Locker & Search</li>
                 </ul>
               </div>
 
@@ -1388,18 +2002,17 @@ export default function SeatMitraApp() {
                 <p className="text-xs font-extrabold text-emerald-800">PRO PLAN</p>
                 <p className="text-xl font-extrabold text-slate-900 mt-1">
                   {chosenCycle === "MONTHLY" ? "₹899" : "₹2,399"}
-                  <span className="text-xs font-normal text-slate-500">/{chosenCycle === "MONTHLY" ? "mo" : "3 mo"}</span>
+                  <span className="text-[10px] font-normal text-slate-500">/{chosenCycle === "MONTHLY" ? "mo" : "3 mo"}</span>
                 </p>
                 <ul className="text-[11px] text-slate-700 mt-2 space-y-1">
                   <li>• Everything in BASIC</li>
                   <li>• 1-Click WhatsApp Alerts</li>
-                  <li>• 1-Page PDF Receipts</li>
-                  <li>• Monthly Revenue Report</li>
+                  <li>• Image & PDF Receipts</li>
+                  <li>• Revenue & Profit Report</li>
                 </ul>
               </div>
             </div>
 
-            {/* UPI Payment & Instant Activation Form */}
             <form onSubmit={handleSelfActivatePlan} className="bg-slate-50 p-3.5 rounded-xl border border-slate-200 space-y-3">
               <div className="text-xs text-slate-700">
                 <p className="font-bold text-slate-900">Step 1: Pay via UPI (PhonePe / GPay / Paytm)</p>
@@ -1419,7 +2032,7 @@ export default function SeatMitraApp() {
                   type="text"
                   required
                   minLength={6}
-                  placeholder="e.g. 436512890123"
+                  placeholder="e.g. 436512890412"
                   value={utrNumber}
                   onChange={(e) => setUtrNumber(e.target.value)}
                   className="w-full border border-slate-300 rounded-lg p-2 text-sm text-slate-900 bg-white"
@@ -1428,7 +2041,7 @@ export default function SeatMitraApp() {
 
               <button
                 type="submit"
-                className="w-full bg-blue-700 hover:bg-blue-800 text-white font-bold py-2.5 rounded-xl text-sm"
+                className="w-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold py-2.5 rounded-xl text-sm shadow-sm"
               >
                 Verify & Activate {chosenPlan} Plan Instantly
               </button>
@@ -1503,18 +2116,24 @@ export default function SeatMitraApp() {
 
             <div className="grid grid-cols-2 gap-2 mt-4">
               <button
+                onClick={() => shareReceiptImage(activeReceipt)}
+                className="bg-blue-700 hover:bg-blue-800 text-white text-xs font-semibold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
+              >
+                <ImageIcon className="w-4 h-4" /> Share Image (PNG)
+              </button>
+              <button
                 onClick={() => shareOrDownloadPDF(activeReceipt)}
                 className="bg-slate-800 hover:bg-slate-900 text-white text-xs font-semibold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
               >
-                <Printer className="w-4 h-4" /> Share / Save 1-Page PDF
+                <Printer className="w-4 h-4" /> Share 1-Page PDF
               </button>
               <a
                 href={getReceiptWhatsAppUrl(activeReceipt)}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
+                className="col-span-2 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold py-2.5 rounded-xl flex items-center justify-center gap-1.5"
               >
-                <MessageCircle className="w-4 h-4" /> Send Text Receipt
+                <MessageCircle className="w-4 h-4" /> Send Direct Text on WhatsApp
               </a>
             </div>
           </div>
@@ -1725,3 +2344,4 @@ export default function SeatMitraApp() {
     </div>
   );
 }
+
