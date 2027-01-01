@@ -2000,6 +2000,7 @@ export default function SeatMitraApp() {
                 alt="Student Admission QR"
                 className="w-44 h-44 mx-auto"
               />
+
             </div>
             <p className="text-[11px] font-mono bg-slate-100 p-2 rounded-lg break-all text-slate-700 mb-3">
               {admissionLink}
