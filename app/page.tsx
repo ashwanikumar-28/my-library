@@ -1997,7 +1997,7 @@ export default function SeatMitraApp() {
             </p>
             <div className="bg-white p-3 rounded-2xl border-2 border-slate-800 inline-block mb-3">
               <img
-                src={`https://quickchart.io{encodeURIComponent(admissionLink)}`}
+                src={["https:/", "quickchart.io", "qr?size=220&text=" + encodeURIComponent(admissionLink)].join("/")}
                 alt="Student Admission QR"
                 className="w-44 h-44 mx-auto"
               />
